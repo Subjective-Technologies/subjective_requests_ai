@@ -1,0 +1,3 @@
+[submodule "cliproxy"]
+	path = cliproxy
+	url = git@github.com:Subjective-Technologies/CLIProxyAPI.git
