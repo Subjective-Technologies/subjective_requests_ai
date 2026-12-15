@@ -1,0 +1,41 @@
+/**
+ * Call a named feature from a browser or Node application.
+ *
+ * requestFeature(baseUrl, "rewrite_note", { text: "hello" }, { userId, company, firebaseToken })
+ * returns the model text.
+ */
+export async function requestFeature(baseUrl, feature, input, auth) {
+  if (!feature || !input || typeof input !== "object" || !Object.keys(input).length) {
+    throw Object.assign(new Error("bad_input"), { status: 400, code: "bad_input" });
+  }
+  const root = String(baseUrl || "").replace(/\/$/, "");
+  let response;
+  try {
+    response = await fetch(`${root}/v1/features/${feature}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-User-Id": auth.userId,
+        "X-Company-Name": auth.company,
+        "X-Firebase-Token": auth.firebaseToken,
+      },
+      body: JSON.stringify({ input }),
+    });
+  } catch (error) {
+    throw Object.assign(new Error("unreachable"), { status: 503, code: "unreachable", cause: error });
+  }
+  let body = {};
+  try {
+    body = await response.json();
+  } catch (error) {
+    throw Object.assign(new Error("bad_response"), { status: response.status, code: "bad_response", cause: error });
+  }
+  if (!response.ok) {
+    const code = body.error || "request_failed";
+    throw Object.assign(new Error(code), { status: response.status, code });
+  }
+  if (typeof body.output !== "string" || !body.output) {
+    throw Object.assign(new Error("bad_response"), { status: 502, code: "bad_response" });
+  }
+  return body.output;
+}

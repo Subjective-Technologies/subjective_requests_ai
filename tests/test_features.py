@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from subjective_requests_ai import app as app_module
 from subjective_requests_ai.auth import Caller
 from subjective_requests_ai.features import FEATURES, Feature, FeatureError, get_feature, render_input
+from subjective_requests_ai.client import RequestsAI, RequestsAIError
 from subjective_requests_ai.proxy import ProxyError, complete
 
 
@@ -70,6 +71,44 @@ def test_company_rejection(monkeypatch):
     )
     assert response.status_code == 403
     assert response.json()["error"] == "company_rejected"
+
+
+def test_client_request_sends_the_feature_and_returns_the_text():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["user"] = request.headers["x-user-id"]
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"feature": "rewrite_note", "model": "claude-sonnet-5", "output": "rewritten"})
+
+    client = RequestsAI(
+        "https://requests-ai.subjectivetechnologies.com",
+        user_id="user-1",
+        company="Subjective Technologies",
+        firebase_token="firebase-token",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert client.request("rewrite_note", text="hello") == "rewritten"
+    assert seen["url"].endswith("/v1/features/rewrite_note")
+    assert seen["user"] == "user-1"
+    assert seen["body"] == {"input": {"text": "hello"}}
+
+
+def test_client_surfaces_the_error_code():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"error": "unknown_feature"})
+
+    client = RequestsAI(
+        "https://requests-ai.subjectivetechnologies.com",
+        user_id="user-1",
+        company="Subjective Technologies",
+        firebase_token="firebase-token",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    with pytest.raises(RequestsAIError) as caught:
+        client.request("missing_feature", text="hello")
+    assert caught.value.status == 404 and caught.value.code == "unknown_feature"
 
 
 def test_proxy_failure_does_not_return_upstream_body(monkeypatch, feature):
