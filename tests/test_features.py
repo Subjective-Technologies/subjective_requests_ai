@@ -9,7 +9,8 @@ from subjective_requests_ai.auth import Caller
 from subjective_requests_ai.features import FEATURES, Feature, FeatureError, get_feature, render_input
 from subjective_requests_ai.client import RequestsAI, RequestsAIError
 from subjective_requests_ai.proxy import ProxyError, complete, complete_message
-from subjective_requests_ai.runtime_config import write_auth_files
+from subjective_requests_ai.management_proxy import forward_bytes
+from subjective_requests_ai.runtime_config import render_cliproxy_config, write_auth_files
 
 
 @pytest.fixture
@@ -120,6 +121,40 @@ def test_proxy_failure_does_not_return_upstream_body(monkeypatch, feature):
 
     with pytest.raises(ProxyError, match="proxy_rejected"):
         complete(FEATURES["rewrite_note"], "{}", client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def test_management_panel_is_enabled_in_the_generated_config():
+    text = render_cliproxy_config(api_key="server-key", auth_dir="/var/lib/subjective_requests_ai/auths")
+    assert "disable-control-panel: false" in text
+    assert 'host: "127.0.0.1"' in text
+
+
+def test_management_proxy_keeps_the_call_local(monkeypatch):
+    monkeypatch.setenv("CLIPROXY_URL", "http://127.0.0.1:8317/v1")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["forwarded"] = request.headers.get("x-forwarded-for")
+        seen["proto"] = request.headers.get("x-forwarded-proto")
+        seen["cookie"] = request.headers.get("cookie")
+        return httpx.Response(200, text="panel", headers={"set-cookie": "cpa_session=abc; HttpOnly"})
+
+    response = forward_bytes(
+        "GET",
+        "/management.html",
+        "",
+        [("x-forwarded-for", "203.0.113.8"), ("cookie", "kept=yes")],
+        b"",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert response.status_code == 200
+    assert response.body == b"panel"
+    assert seen["url"] == "http://127.0.0.1:8317/management.html"
+    assert seen["forwarded"] is None
+    assert seen["proto"] == "https"
+    assert seen["cookie"] == "kept=yes"
+    assert "cpa_session=abc" in response.headers["set-cookie"]
 
 
 def test_auth_files_come_from_secrets(tmp_path, monkeypatch):

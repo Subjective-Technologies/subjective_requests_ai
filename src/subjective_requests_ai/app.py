@@ -7,9 +7,13 @@ from pydantic import BaseModel, ConfigDict
 
 from .auth import AuthError, authenticate
 from .features import MAX_INPUT_BYTES, FeatureError, get_feature, render_input
+from .management_proxy import MANAGEMENT_ROUTES, forward_management
 from .proxy import ProxyError, complete, complete_message
 
 app = FastAPI(title="subjective_requests_ai", docs_url=None, redoc_url=None, openapi_url=None)
+
+for _path, _methods in MANAGEMENT_ROUTES:
+    app.add_api_route(_path, forward_management, methods=_methods)
 
 
 class MessageBody(BaseModel):

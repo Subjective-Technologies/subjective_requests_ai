@@ -21,7 +21,7 @@ def render_cliproxy_config(*, api_key: str, auth_dir: str, port: int = 8317) -> 
         "management:\n"
         "  allow-remote: false\n"
         "  secret-key: \"\"\n"
-        "  disable-control-panel: true\n"
+        "  disable-control-panel: false\n"
         "access:\n"
         "  api-keys:\n"
         f"    - {quoted_key}\n"

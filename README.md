@@ -47,3 +47,5 @@ The container image and the Cloudflare Worker live in `subjective_docker` at `su
 CLIProxy is the `cliproxy` submodule (`Subjective-Technologies/CLIProxyAPI`). Its client key is `CLIPROXY_API_KEY`. Claude logins stay in `CLIPROXY_AUTH_DIR` and are not part of this repository. `FIREBASE_PROJECT_ID` and `SUBJECTIVE_REQUESTS_AI_COMPANY` identify this installation.
 
 `GET /healthz` is open. Every feature call requires the three headers above.
+
+The management panel is on the same host at `/management.html`. Sign in with the Firebase user id, the Firebase token, and the company name. CLIProxy stays on `127.0.0.1:8317`. `MANAGEMENT_PASSWORD` enables those routes. The config file is rewritten when the container starts, so panel edits last until the next start.
