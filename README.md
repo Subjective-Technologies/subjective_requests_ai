@@ -1,18 +1,18 @@
 # subjective_requests_ai
 
-Applications call a named feature. This service checks the caller, then asks CLIProxy. The application does not choose the model, the prompt, or the CLIProxy key.
+Applications send one message. This service checks the caller, then asks CLIProxy. The application does not choose the model or the CLIProxy key. The model is `SUBJECTIVE_REQUESTS_AI_MODEL` (default `claude-sonnet-5`).
 
 ```http
-POST /v1/features/rewrite_note
+POST /message
 X-User-Id: <firebase uid>
 X-Company-Name: <this installation's company>
 X-Firebase-Token: <firebase id token>
 Content-Type: application/json
 
-{"input": {"text": "hello"}}
+{"message": "Hello, are you there?"}
 ```
 
-The reply is `{"feature", "model", "output"}`.
+The reply is `{"model", "output"}`.
 
 From Python:
 
@@ -25,23 +25,22 @@ ai = RequestsAI(
     company="Subjective Technologies",
     firebase_token=token,
 )
-text = ai.request("rewrite_note", text="hello")
+text = ai.message("Hello, are you there?")
 ```
 
 From JavaScript, `js/requestFeature.mjs`:
 
 ```js
-import { requestFeature } from "./requestFeature.mjs";
+import { sendMessage } from "./requestFeature.mjs";
 
-const text = await requestFeature(
+const text = await sendMessage(
   "https://requests-ai.subjectivetechnologies.com",
-  "rewrite_note",
-  { text: "hello" },
+  "Hello, are you there?",
   { userId: uid, company: "Subjective Technologies", firebaseToken: token },
 );
 ```
 
-Add a feature in `src/subjective_requests_ai/features.py`. The name is the contract every application uses.
+A named feature is still `POST /v1/features/{name}` with `{"input": {...}}`, via `ai.request(name, ...)` or `requestFeature`. Add one in `src/subjective_requests_ai/features.py` when an application needs a fixed prompt.
 
 The container image and the Cloudflare Worker live in `subjective_docker` at `subjective-requests-ai/`, the same place as the other service containers.
 

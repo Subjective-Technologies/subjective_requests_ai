@@ -9,6 +9,8 @@ import httpx
 from .features import Feature
 
 DEFAULT_PROXY_URL = "http://127.0.0.1:8317/v1"
+DEFAULT_MESSAGE_MODEL = "claude-sonnet-5"
+DEFAULT_MAX_TOKENS = 1024
 
 
 class ProxyError(Exception):
@@ -25,7 +27,33 @@ def proxy_api_key() -> str:
     return os.environ.get("CLIPROXY_API_KEY", "").strip()
 
 
+def message_model() -> str:
+    return os.environ.get("SUBJECTIVE_REQUESTS_AI_MODEL", DEFAULT_MESSAGE_MODEL).strip() or DEFAULT_MESSAGE_MODEL
+
+
+def complete_message(user_text: str, *, client: httpx.Client | None = None) -> tuple[str, str]:
+    """One user message. The server chooses the model."""
+    return _complete(
+        model=message_model(),
+        messages=[{"role": "user", "content": user_text}],
+        max_tokens=DEFAULT_MAX_TOKENS,
+        client=client,
+    )
+
+
 def complete(feature: Feature, user_text: str, *, client: httpx.Client | None = None) -> tuple[str, str]:
+    return _complete(
+        model=feature.model,
+        messages=[
+            {"role": "system", "content": feature.system},
+            {"role": "user", "content": user_text},
+        ],
+        max_tokens=feature.max_tokens,
+        client=client,
+    )
+
+
+def _complete(model: str, messages: list, max_tokens: int, *, client: httpx.Client | None) -> tuple[str, str]:
     key = proxy_api_key()
     url = proxy_url()
     parts = urlsplit(url)
@@ -33,14 +61,7 @@ def complete(feature: Feature, user_text: str, *, client: httpx.Client | None = 
         raise ProxyError("proxy_unconfigured")
     if parts.scheme not in {"http", "https"} or not parts.netloc or parts.username or parts.password:
         raise ProxyError("proxy_unconfigured")
-    body = {
-        "model": feature.model,
-        "messages": [
-            {"role": "system", "content": feature.system},
-            {"role": "user", "content": user_text},
-        ],
-        "max_tokens": feature.max_tokens,
-    }
+    body = {"model": model, "messages": messages, "max_tokens": max_tokens}
     owns_client = client is None
     client = client or httpx.Client(timeout=60, trust_env=False)
     try:
@@ -59,7 +80,7 @@ def complete(feature: Feature, user_text: str, *, client: httpx.Client | None = 
     try:
         data = response.json()
         message = data["choices"][0]["message"]["content"]
-        model = str(data.get("model") or feature.model)
+        model = str(data.get("model") or model)
     except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise ProxyError("proxy_rejected") from exc
     if not isinstance(message, str) or not message.strip():

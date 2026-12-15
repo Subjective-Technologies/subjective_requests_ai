@@ -8,7 +8,7 @@ from subjective_requests_ai import app as app_module
 from subjective_requests_ai.auth import Caller
 from subjective_requests_ai.features import FEATURES, Feature, FeatureError, get_feature, render_input
 from subjective_requests_ai.client import RequestsAI, RequestsAIError
-from subjective_requests_ai.proxy import ProxyError, complete
+from subjective_requests_ai.proxy import ProxyError, complete, complete_message
 
 
 @pytest.fixture
@@ -119,3 +119,55 @@ def test_proxy_failure_does_not_return_upstream_body(monkeypatch, feature):
 
     with pytest.raises(ProxyError, match="proxy_rejected"):
         complete(FEATURES["rewrite_note"], "{}", client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def test_message_uses_the_server_model(monkeypatch):
+    monkeypatch.setenv("CLIPROXY_API_KEY", "server-side-key")
+    monkeypatch.setenv("SUBJECTIVE_REQUESTS_AI_MODEL", "claude-sonnet-5")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={
+            "model": "claude-sonnet-5",
+            "choices": [{"message": {"content": "Yes, I'm here."}}],
+        })
+
+    output, model = complete_message(
+        "Hello, are you there?",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert output == "Yes, I'm here." and model == "claude-sonnet-5"
+    assert seen["body"]["model"] == "claude-sonnet-5"
+    assert seen["body"]["messages"] == [{"role": "user", "content": "Hello, are you there?"}]
+
+
+def test_http_message(monkeypatch):
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    monkeypatch.setattr(app_module, "complete_message", lambda text: ("Yes, I'm here.", "claude-sonnet-5"))
+    client = TestClient(app_module.app)
+    response = client.post("/message", json={"message": "Hello, are you there?"})
+    assert response.status_code == 200
+    assert response.json() == {"model": "claude-sonnet-5", "output": "Yes, I'm here."}
+
+
+def test_message_rejects_a_caller_chosen_model(monkeypatch):
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    client = TestClient(app_module.app)
+    response = client.post("/message", json={"message": "hello", "model": "claude-opus-5-5"})
+    assert response.status_code == 422
+
+
+def test_client_message_returns_the_text():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content) == {"message": "Hello, are you there?"}
+        return httpx.Response(200, json={"model": "claude-sonnet-5", "output": "Yes, I'm here."})
+
+    client = RequestsAI(
+        "https://requests-ai.subjectivetechnologies.com",
+        user_id="user-1",
+        company="Subjective Technologies",
+        firebase_token="firebase-token",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert client.message("Hello, are you there?") == "Yes, I'm here."

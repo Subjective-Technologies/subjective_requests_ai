@@ -1,7 +1,7 @@
-"""Call a named feature from any Subjective application.
+"""Call the feature gateway from any Subjective application.
 
-The application sends the feature name and its input. This client sends the
-Firebase headers. It does not choose a model or hold the CLIProxy key.
+message() sends one message. request() calls a named feature. This client
+sends the Firebase headers. It does not choose a model or hold the CLIProxy key.
 """
 from __future__ import annotations
 
@@ -23,21 +23,30 @@ class RequestsAI:
         self.firebase_token = firebase_token
         self._client = client
 
+    def message(self, text: str) -> str:
+        """Send one message. Returns the model text."""
+        if not isinstance(text, str) or not text.strip():
+            raise RequestsAIError(400, "bad_input")
+        return self._call("/message", {"message": text})
+
     def request(self, feature: str, **fields) -> str:
         """Send one feature. Keyword arguments are the input object. Returns the model text."""
         if not feature or not fields:
             raise RequestsAIError(400, "bad_input")
+        return self._call(f"/v1/features/{feature}", {"input": fields})
+
+    def _call(self, path: str, payload: dict) -> str:
         owns = self._client is None
         client = self._client or httpx.Client(timeout=90, trust_env=False)
         try:
             response = client.post(
-                f"{self.base_url}/v1/features/{feature}",
+                f"{self.base_url}{path}",
                 headers={
                     "X-User-Id": self.user_id,
                     "X-Company-Name": self.company,
                     "X-Firebase-Token": self.firebase_token,
                 },
-                json={"input": fields},
+                json=payload,
             )
         except httpx.HTTPError as exc:
             raise RequestsAIError(503, "unreachable") from exc

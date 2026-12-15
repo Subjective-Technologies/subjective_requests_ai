@@ -1,17 +1,29 @@
 /**
- * Call a named feature from a browser or Node application.
+ * Send one message, or call a named feature, from a browser or Node application.
  *
- * requestFeature(baseUrl, "rewrite_note", { text: "hello" }, { userId, company, firebaseToken })
- * returns the model text.
+ * sendMessage(baseUrl, "Hello, are you there?", { userId, company, firebaseToken })
+ * requestFeature(baseUrl, "rewrite_note", { text: "hello" }, auth)
+ * both return the model text.
  */
+export async function sendMessage(baseUrl, message, auth) {
+  if (typeof message !== "string" || !message.trim()) {
+    throw Object.assign(new Error("bad_input"), { status: 400, code: "bad_input" });
+  }
+  return postJson(baseUrl, "/message", { message }, auth);
+}
+
 export async function requestFeature(baseUrl, feature, input, auth) {
   if (!feature || !input || typeof input !== "object" || !Object.keys(input).length) {
     throw Object.assign(new Error("bad_input"), { status: 400, code: "bad_input" });
   }
+  return postJson(baseUrl, `/v1/features/${feature}`, { input }, auth);
+}
+
+async function postJson(baseUrl, path, payload, auth) {
   const root = String(baseUrl || "").replace(/\/$/, "");
   let response;
   try {
-    response = await fetch(`${root}/v1/features/${feature}`, {
+    response = await fetch(`${root}${path}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -19,7 +31,7 @@ export async function requestFeature(baseUrl, feature, input, auth) {
         "X-Company-Name": auth.company,
         "X-Firebase-Token": auth.firebaseToken,
       },
-      body: JSON.stringify({ input }),
+      body: JSON.stringify(payload),
     });
   } catch (error) {
     throw Object.assign(new Error("unreachable"), { status: 503, code: "unreachable", cause: error });
