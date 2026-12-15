@@ -190,13 +190,81 @@ def test_message_uses_the_server_model(monkeypatch):
     assert seen["body"]["messages"] == [{"role": "user", "content": "Hello, are you there?"}]
 
 
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+
 def test_http_message(monkeypatch):
     monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
-    monkeypatch.setattr(app_module, "complete_message", lambda text: ("Yes, I'm here.", "claude-sonnet-5"))
+    monkeypatch.setattr(app_module, "complete_message", lambda text, images=None: ("Yes, I'm here.", "claude-sonnet-5"))
     client = TestClient(app_module.app)
     response = client.post("/message", json={"message": "Hello, are you there?"})
     assert response.status_code == 200
     assert response.json() == {"model": "claude-sonnet-5", "output": "Yes, I'm here."}
+
+
+def test_message_sends_images(monkeypatch):
+    monkeypatch.setenv("CLIPROXY_API_KEY", "server-side-key")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={
+            "model": "claude-sonnet-5",
+            "choices": [{"message": {"content": "a red pixel"}}],
+        })
+
+    output, model = complete_message(
+        "What is in these pictures?",
+        [f"data:image/png;base64,{PNG}", f"data:image/png;base64,{PNG}"],
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert output == "a red pixel" and model == "claude-sonnet-5"
+    content = seen["body"]["messages"][0]["content"]
+    assert content[0] == {"type": "text", "text": "What is in these pictures?"}
+    assert content[1]["type"] == "image_url" and content[1]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert content[2]["type"] == "image_url"
+
+
+def test_http_message_accepts_images(monkeypatch):
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    seen = {}
+
+    def fake(text, images=None):
+        seen["text"] = text
+        seen["images"] = images
+        return "a red pixel", "claude-sonnet-5"
+
+    monkeypatch.setattr(app_module, "complete_message", fake)
+    client = TestClient(app_module.app)
+    response = client.post("/message", json={
+        "message": "What is this?",
+        "images": [{"media_type": "image/png", "data": PNG}, {"media_type": "image/png", "data": PNG}],
+    })
+    assert response.status_code == 200
+    assert seen["text"] == "What is this?"
+    assert len(seen["images"]) == 2
+    assert seen["images"][0].startswith("data:image/png;base64,")
+
+
+def test_http_message_rejects_a_remote_image(monkeypatch):
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    client = TestClient(app_module.app)
+    response = client.post("/message", json={
+        "message": "What is this?",
+        "images": [{"media_type": "image/png", "data": "https://example.com/pixel.png"}],
+    })
+    assert response.status_code == 400
+    assert response.json()["error"] == "bad_image"
+
+
+def test_http_message_rejects_too_many_images(monkeypatch):
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    client = TestClient(app_module.app)
+    response = client.post("/message", json={
+        "images": [{"media_type": "image/png", "data": PNG}] * 5,
+    })
+    assert response.status_code == 400
+    assert response.json()["error"] == "bad_image"
 
 
 def test_message_rejects_a_caller_chosen_model(monkeypatch):
@@ -208,8 +276,11 @@ def test_message_rejects_a_caller_chosen_model(monkeypatch):
 
 def test_client_message_returns_the_text():
     def handler(request: httpx.Request) -> httpx.Response:
-        assert json.loads(request.content) == {"message": "Hello, are you there?"}
-        return httpx.Response(200, json={"model": "claude-sonnet-5", "output": "Yes, I'm here."})
+        assert json.loads(request.content) == {
+            "message": "What is this?",
+            "images": [{"media_type": "image/png", "data": "aaaa"}],
+        }
+        return httpx.Response(200, json={"model": "claude-sonnet-5", "output": "a red pixel"})
 
     client = RequestsAI(
         "https://requests-ai.subjectivetechnologies.com",
@@ -218,4 +289,4 @@ def test_client_message_returns_the_text():
         firebase_token="firebase-token",
         client=httpx.Client(transport=httpx.MockTransport(handler)),
     )
-    assert client.message("Hello, are you there?") == "Yes, I'm here."
+    assert client.message("What is this?", images=[{"media_type": "image/png", "data": "aaaa"}]) == "a red pixel"

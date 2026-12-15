@@ -23,11 +23,17 @@ class RequestsAI:
         self.firebase_token = firebase_token
         self._client = client
 
-    def message(self, text: str) -> str:
-        """Send one message. Returns the model text."""
-        if not isinstance(text, str) or not text.strip():
+    def message(self, text: str = "", images: list[dict] | None = None) -> str:
+        """Send one message and any images. Returns the model text."""
+        if not isinstance(text, str):
             raise RequestsAIError(400, "bad_input")
-        return self._call("/message", {"message": text})
+        pictures = list(images or [])
+        if not text.strip() and not pictures:
+            raise RequestsAIError(400, "bad_input")
+        payload: dict = {"message": text}
+        if pictures:
+            payload["images"] = pictures
+        return self._call("/message", payload)
 
     def request(self, feature: str, **fields) -> str:
         """Send one feature. Keyword arguments are the input object. Returns the model text."""

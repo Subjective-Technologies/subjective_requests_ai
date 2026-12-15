@@ -2,14 +2,19 @@
  * Send one message, or call a named feature, from a browser or Node application.
  *
  * sendMessage(baseUrl, "Hello, are you there?", { userId, company, firebaseToken })
+ * sendMessage(baseUrl, "What is in this picture?", auth, [{ media_type: "image/png", data: base64 }])
  * requestFeature(baseUrl, "rewrite_note", { text: "hello" }, auth)
  * both return the model text.
  */
-export async function sendMessage(baseUrl, message, auth) {
-  if (typeof message !== "string" || !message.trim()) {
+export async function sendMessage(baseUrl, message, auth, images) {
+  const text = typeof message === "string" ? message : "";
+  const pictures = Array.isArray(images) ? images : [];
+  if (!text.trim() && pictures.length === 0) {
     throw Object.assign(new Error("bad_input"), { status: 400, code: "bad_input" });
   }
-  return postJson(baseUrl, "/message", { message }, auth);
+  const payload = { message: text };
+  if (pictures.length) payload.images = pictures;
+  return postJson(baseUrl, "/message", payload, auth);
 }
 
 export async function requestFeature(baseUrl, feature, input, auth) {

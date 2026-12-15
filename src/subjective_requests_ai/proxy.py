@@ -11,6 +11,7 @@ from .features import Feature
 DEFAULT_PROXY_URL = "http://127.0.0.1:8317/v1"
 DEFAULT_MESSAGE_MODEL = "claude-sonnet-5"
 DEFAULT_MAX_TOKENS = 1024
+PROXY_TIMEOUT_SECONDS = 120
 
 
 class ProxyError(Exception):
@@ -31,11 +32,19 @@ def message_model() -> str:
     return os.environ.get("SUBJECTIVE_REQUESTS_AI_MODEL", DEFAULT_MESSAGE_MODEL).strip() or DEFAULT_MESSAGE_MODEL
 
 
-def complete_message(user_text: str, *, client: httpx.Client | None = None) -> tuple[str, str]:
-    """One user message. The server chooses the model."""
+def complete_message(user_text: str, images: list[str] | None = None, *, client: httpx.Client | None = None) -> tuple[str, str]:
+    """One user message. images are data URLs. The server chooses the model."""
+    content: str | list = user_text
+    if images:
+        parts: list[dict] = []
+        if user_text:
+            parts.append({"type": "text", "text": user_text})
+        for url in images:
+            parts.append({"type": "image_url", "image_url": {"url": url}})
+        content = parts
     return _complete(
         model=message_model(),
-        messages=[{"role": "user", "content": user_text}],
+        messages=[{"role": "user", "content": content}],
         max_tokens=DEFAULT_MAX_TOKENS,
         client=client,
     )
@@ -63,7 +72,7 @@ def _complete(model: str, messages: list, max_tokens: int, *, client: httpx.Clie
         raise ProxyError("proxy_unconfigured")
     body = {"model": model, "messages": messages, "max_tokens": max_tokens}
     owns_client = client is None
-    client = client or httpx.Client(timeout=60, trust_env=False)
+    client = client or httpx.Client(timeout=PROXY_TIMEOUT_SECONDS, trust_env=False)
     try:
         response = client.post(
             url + "/chat/completions",

@@ -12,7 +12,18 @@ Content-Type: application/json
 {"message": "Hello, are you there?"}
 ```
 
-The reply is `{"model", "output"}`.
+Images are optional. Each image is base64, or a `data:` URL in `data`. Remote URLs are rejected. At most 4 images, 4 MB each, 8 MB together. Types: `image/jpeg`, `image/png`, `image/gif`, `image/webp`.
+
+```json
+{
+  "message": "What is in these pictures?",
+  "images": [
+    {"media_type": "image/png", "data": "<base64>"}
+  ]
+}
+```
+
+`message` may be empty when `images` is present. The reply is `{"model", "output"}`.
 
 From Python:
 
