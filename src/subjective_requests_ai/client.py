@@ -2,10 +2,24 @@
 
 message() sends one message. request() calls a named feature. This client
 sends the Firebase headers. It does not choose a model or hold the CLIProxy key.
+
+One process sends one message at a time. An identical message returns the
+saved reply instead of calling the API again.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import threading
+import time
+
 import httpx
+
+
+_CLIENT_TTL_SECONDS = 600
+_CLIENT_CACHE_LIMIT = 16
+_client_mu = threading.Lock()
+_client_cache: dict[str, tuple[float, str]] = {}
 
 
 class RequestsAIError(Exception):
@@ -33,13 +47,31 @@ class RequestsAI:
         payload: dict = {"message": text}
         if pictures:
             payload["images"] = pictures
-        return self._call("/message", payload)
+        key = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        with _client_mu:
+            cached = _client_cache.get(key)
+            if cached is not None and cached[0] > time.monotonic():
+                return cached[1]
+            output = self._call_once("/message", payload)
+            _client_cache[key] = (time.monotonic() + _CLIENT_TTL_SECONDS, output)
+            while len(_client_cache) > _CLIENT_CACHE_LIMIT:
+                _client_cache.pop(next(iter(_client_cache)))
+            return output
 
     def request(self, feature: str, **fields) -> str:
         """Send one feature. Keyword arguments are the input object. Returns the model text."""
         if not feature or not fields:
             raise RequestsAIError(400, "bad_input")
         return self._call(f"/v1/features/{feature}", {"input": fields})
+
+    def _call_once(self, path: str, payload: dict) -> str:
+        try:
+            return self._call(path, payload)
+        except RequestsAIError as exc:
+            if exc.status != 503 or exc.code != "busy":
+                raise
+            time.sleep(5)
+            return self._call(path, payload)
 
     def _call(self, path: str, payload: dict) -> str:
         owns = self._client is None

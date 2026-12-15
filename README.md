@@ -25,6 +25,14 @@ Images are optional. Each image is base64, or a `data:` URL in `data`. Remote UR
 
 `message` may be empty when `images` is present. The reply is `{"model", "output"}`.
 
+The service sends one Claude call at a time. An identical message, including the same images, reuses that reply for 10 minutes. When the slot is full, or Claude answers 429, the response is HTTP 503 `busy` with `Retry-After: 5`. Callers wait and try once. They do not open another request while one is in flight.
+
+`CLIPROXY_CLAUDE_API_KEY` is the Anthropic API key CLIProxy uses for Claude. When it is set, Claude OAuth files are not written. Many desktops share this one key, so the single-call gate stays in front of it.
+
+The service sends one Claude call at a time. An identical message, including the same images, reuses that reply for 10 minutes. When the slot is full, or Claude answers 429, the response is HTTP 503 `busy` with `Retry-After: 5`. Callers wait and try once. They do not open another request while one is in flight.
+
+`CLIPROXY_CLAUDE_API_KEY` is the Anthropic API key CLIProxy uses for Claude. When it is set, Claude OAuth files are not written. Many desktops share this one key, so the single-call gate stays in front of it.
+
 From Python:
 
 ```python

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 from urllib.parse import urlsplit
 
 import httpx
@@ -12,6 +13,7 @@ DEFAULT_PROXY_URL = "http://127.0.0.1:8317/v1"
 DEFAULT_MESSAGE_MODEL = "claude-sonnet-5"
 DEFAULT_MAX_TOKENS = 1024
 PROXY_TIMEOUT_SECONDS = 120
+RATE_LIMIT_PAUSE_SECONDS = 2
 
 
 class ProxyError(Exception):
@@ -74,16 +76,28 @@ def _complete(model: str, messages: list, max_tokens: int, *, client: httpx.Clie
     owns_client = client is None
     client = client or httpx.Client(timeout=PROXY_TIMEOUT_SECONDS, trust_env=False)
     try:
-        response = client.post(
-            url + "/chat/completions",
-            headers={"Authorization": f"Bearer {key}"},
-            json=body,
-        )
-    except httpx.HTTPError as exc:
-        raise ProxyError("proxy_unreachable") from exc
+        try:
+            return _read(_post(client, url, key, body), model)
+        except ProxyError as exc:
+            if exc.code != "rate_limited":
+                raise
+            time.sleep(RATE_LIMIT_PAUSE_SECONDS)
+            return _read(_post(client, url, key, body), model)
     finally:
         if owns_client:
             client.close()
+
+
+def _post(client: httpx.Client, url: str, key: str, body: dict) -> httpx.Response:
+    try:
+        return client.post(url + "/chat/completions", headers={"Authorization": f"Bearer {key}"}, json=body)
+    except httpx.HTTPError as exc:
+        raise ProxyError("proxy_unreachable") from exc
+
+
+def _read(response: httpx.Response, model: str) -> tuple[str, str]:
+    if response.status_code == 429:
+        raise ProxyError("rate_limited")
     if response.status_code != 200:
         raise ProxyError("proxy_rejected")
     try:

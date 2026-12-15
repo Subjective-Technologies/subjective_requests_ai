@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import re
 
 from fastapi import FastAPI, Request
@@ -11,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import AuthError, authenticate
 from .features import MAX_INPUT_BYTES, FeatureError, get_feature, render_input
+from .gate import GateBusy, gate, request_key
 from .management_proxy import MANAGEMENT_ROUTES, forward_management
 from .proxy import ProxyError, complete, complete_message
 
@@ -127,14 +129,16 @@ def send_message(body: MessageBody, request: Request):
             raise FeatureError("bad_input")
         if text and len(text.encode("utf-8")) > MAX_INPUT_BYTES:
             raise FeatureError("input_too_large")
-        output, model = complete_message(text, images)
+        output, model = gate.execute(
+            request_key(json.dumps({"message": text, "images": images}, separators=(",", ":"))),
+            lambda: complete_message(text, images),
+        )
     except AuthError as exc:
         return JSONResponse(status_code=exc.status, content={"error": exc.code})
     except FeatureError as exc:
         return JSONResponse(status_code=400, content={"error": exc.code})
-    except ProxyError as exc:
-        status = 503 if exc.code in {"proxy_unconfigured", "proxy_unreachable"} else 502
-        return JSONResponse(status_code=status, content={"error": exc.code})
+    except (ProxyError, GateBusy) as exc:
+        return _upstream_error(exc)
     return {"model": model, "output": output}
 
 
@@ -146,13 +150,24 @@ def run_feature(feature_id: str, body: FeatureBody, request: Request):
         user_text = render_input(body.input)
         if len(user_text.encode("utf-8")) > MAX_INPUT_BYTES:
             raise FeatureError("input_too_large")
-        output, model = complete(feature, user_text)
+        output, model = gate.execute(
+            request_key(json.dumps({"feature": feature_id, "input": user_text}, separators=(",", ":"))),
+            lambda: complete(feature, user_text),
+        )
     except AuthError as exc:
         return JSONResponse(status_code=exc.status, content={"error": exc.code})
     except FeatureError as exc:
         status = 404 if exc.code == "unknown_feature" else 400
         return JSONResponse(status_code=status, content={"error": exc.code})
-    except ProxyError as exc:
-        status = 503 if exc.code in {"proxy_unconfigured", "proxy_unreachable"} else 502
-        return JSONResponse(status_code=status, content={"error": exc.code})
+    except (ProxyError, GateBusy) as exc:
+        return _upstream_error(exc)
     return {"feature": feature_id, "model": model, "output": output}
+
+
+def _upstream_error(exc: BaseException) -> JSONResponse:
+    if isinstance(exc, GateBusy) or (isinstance(exc, ProxyError) and exc.code in {"rate_limited", "busy"}):
+        return JSONResponse(status_code=503, content={"error": "busy"}, headers={"Retry-After": "5"})
+    if isinstance(exc, ProxyError) and exc.code in {"proxy_unconfigured", "proxy_unreachable"}:
+        return JSONResponse(status_code=503, content={"error": exc.code})
+    code = exc.code if isinstance(exc, ProxyError) else "proxy_rejected"
+    return JSONResponse(status_code=502, content={"error": code})

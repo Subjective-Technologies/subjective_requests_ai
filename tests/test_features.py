@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 
 import httpx
 import pytest
@@ -9,6 +11,8 @@ from subjective_requests_ai.auth import Caller
 from subjective_requests_ai.features import FEATURES, Feature, FeatureError, get_feature, render_input
 from subjective_requests_ai.client import RequestsAI, RequestsAIError
 from subjective_requests_ai.proxy import ProxyError, complete, complete_message
+from subjective_requests_ai.gate import Gate
+from subjective_requests_ai import client as client_module
 from subjective_requests_ai.management_proxy import forward_bytes
 from subjective_requests_ai.runtime_config import render_cliproxy_config, write_auth_files
 
@@ -290,3 +294,125 @@ def test_client_message_returns_the_text():
         client=httpx.Client(transport=httpx.MockTransport(handler)),
     )
     assert client.message("What is this?", images=[{"media_type": "image/png", "data": "aaaa"}]) == "a red pixel"
+
+
+def test_gate_runs_one_call_for_the_same_prompt():
+    g = Gate()
+    calls = {"n": 0}
+
+    def fn():
+        calls["n"] += 1
+        time.sleep(0.05)
+        return ("pong", "claude-sonnet-5")
+
+    results = []
+
+    def worker():
+        results.append(g.execute("same", fn))
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert calls["n"] == 1
+    assert results == [("pong", "claude-sonnet-5")] * 4
+
+
+def test_gate_runs_different_prompts_one_at_a_time():
+    g = Gate()
+    order = []
+
+    def first():
+        order.append("first-start")
+        time.sleep(0.05)
+        order.append("first-end")
+        return ("one", "m")
+
+    def second():
+        order.append("second-start")
+        time.sleep(0.02)
+        order.append("second-end")
+        return ("two", "m")
+
+    threads = [
+        threading.Thread(target=lambda: g.execute("a", first)),
+        threading.Thread(target=lambda: g.execute("b", second)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    first_span = (order.index("first-start"), order.index("first-end"))
+    second_span = (order.index("second-start"), order.index("second-end"))
+    assert first_span[1] < second_span[0] or second_span[1] < first_span[0]
+
+
+def test_rate_limit_is_retried_once(monkeypatch):
+    monkeypatch.setattr("subjective_requests_ai.proxy.RATE_LIMIT_PAUSE_SECONDS", 0)
+    monkeypatch.setenv("CLIPROXY_API_KEY", "server-side-key")
+    seen = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["n"] += 1
+        if seen["n"] == 1:
+            return httpx.Response(429, json={"error": "rate"})
+        return httpx.Response(200, json={"model": "claude-sonnet-5", "choices": [{"message": {"content": "ok"}}]})
+
+    output, _model = complete_message("hello", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert output == "ok"
+    assert seen["n"] == 2
+
+
+def test_http_message_hides_a_claude_rate_limit(monkeypatch):
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+
+    def fail(text, images=None):
+        raise ProxyError("rate_limited")
+
+    monkeypatch.setattr(app_module, "complete_message", fail)
+    client = TestClient(app_module.app)
+    response = client.post("/message", json={"message": "a rate limited prompt"})
+    assert response.status_code == 503
+    assert response.json()["error"] == "busy"
+    assert response.headers["retry-after"] == "5"
+
+
+def test_claude_api_key_is_written_and_oauth_is_skipped(tmp_path, monkeypatch):
+    text = render_cliproxy_config(api_key="server-key", auth_dir=str(tmp_path), claude_api_key="sk-test-claude")
+    assert "name: claude-api" in text
+    assert 'api-key: "sk-test-claude"' in text
+    monkeypatch.setenv("CLIPROXY_AUTH_DIR", str(tmp_path))
+    monkeypatch.setenv("CLIPROXY_CLAUDE_API_KEY", "sk-test-claude")
+    monkeypatch.setenv("CLIPROXY_AUTH_NAME_0", "claude.json")
+    monkeypatch.setenv("CLIPROXY_AUTH_BODY_0", "{\"type\":\"claude\"}")
+    monkeypatch.setenv("CLIPROXY_AUTH_NAME_1", "other.json")
+    monkeypatch.setenv("CLIPROXY_AUTH_BODY_1", "{\"type\":\"gemini\"}")
+    write_auth_files()
+    assert list(tmp_path.iterdir()) == [tmp_path / "other.json"]
+
+
+def test_client_sends_one_identical_message(monkeypatch):
+    client_module._client_cache.clear()
+    seen = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["n"] += 1
+        time.sleep(0.05)
+        return httpx.Response(200, json={"model": "claude-sonnet-5", "output": "once"})
+
+    client = RequestsAI(
+        "https://requests-ai.subjectivetechnologies.com",
+        user_id="user-1",
+        company="Subjective Technologies",
+        firebase_token="firebase-token",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(client.message("say once"))) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert seen["n"] == 1
+    assert results == ["once", "once", "once"]
