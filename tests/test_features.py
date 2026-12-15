@@ -142,13 +142,14 @@ def test_management_proxy_keeps_the_call_local(monkeypatch):
         seen["forwarded"] = request.headers.get("x-forwarded-for")
         seen["proto"] = request.headers.get("x-forwarded-proto")
         seen["cookie"] = request.headers.get("cookie")
-        return httpx.Response(200, text="panel", headers={"set-cookie": "cpa_session=abc; HttpOnly"})
+        seen["match"] = request.headers.get("if-match")
+        return httpx.Response(200, text="panel", headers={"set-cookie": "cpa_session=abc; HttpOnly", "etag": '"abc123"'})
 
     response = forward_bytes(
         "GET",
         "/management.html",
         "",
-        [("x-forwarded-for", "203.0.113.8"), ("cookie", "kept=yes")],
+        [("x-forwarded-for", "203.0.113.8"), ("cookie", "kept=yes"), ("if-match", '"abc123"')],
         b"",
         client=httpx.Client(transport=httpx.MockTransport(handler)),
     )
@@ -159,6 +160,8 @@ def test_management_proxy_keeps_the_call_local(monkeypatch):
     assert seen["proto"] == "https"
     assert seen["cookie"] == "kept=yes"
     assert "cpa_session=abc" in response.headers["set-cookie"]
+    assert seen["match"] == '"abc123"'
+    assert response.headers["etag"] == '"abc123"'
 
 
 def test_auth_files_come_from_secrets(tmp_path, monkeypatch):
