@@ -9,6 +9,7 @@ from subjective_requests_ai.auth import Caller
 from subjective_requests_ai.features import FEATURES, Feature, FeatureError, get_feature, render_input
 from subjective_requests_ai.client import RequestsAI, RequestsAIError
 from subjective_requests_ai.proxy import ProxyError, complete, complete_message
+from subjective_requests_ai.runtime_config import write_auth_files
 
 
 @pytest.fixture
@@ -119,6 +120,18 @@ def test_proxy_failure_does_not_return_upstream_body(monkeypatch, feature):
 
     with pytest.raises(ProxyError, match="proxy_rejected"):
         complete(FEATURES["rewrite_note"], "{}", client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+def test_auth_files_come_from_secrets(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLIPROXY_AUTH_DIR", str(tmp_path))
+    monkeypatch.setenv("CLIPROXY_AUTH_NAME_0", "claude.json")
+    monkeypatch.setenv("CLIPROXY_AUTH_BODY_0", "{\"type\":\"claude\"}")
+    monkeypatch.setenv("CLIPROXY_AUTH_NAME_1", "../evil.json")
+    monkeypatch.setenv("CLIPROXY_AUTH_BODY_1", "{}")
+    write_auth_files()
+    written = list(tmp_path.iterdir())
+    assert written == [tmp_path / "claude.json"]
+    assert written[0].read_text() == "{\"type\":\"claude\"}"
 
 
 def test_message_uses_the_server_model(monkeypatch):
