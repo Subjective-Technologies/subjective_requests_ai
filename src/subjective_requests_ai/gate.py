@@ -35,7 +35,7 @@ class Gate:
         self._inflight: dict[str, _Flight] = {}
         self._waiters = 0
 
-    def execute(self, key: str, fn) -> tuple[str, str]:
+    def execute(self, key: str, fn, *, cacheable=None) -> tuple[str, str]:
         with self._mu:
             cached = self._fresh(key)
             if cached is not None:
@@ -56,7 +56,7 @@ class Gate:
                 with self._mu:
                     cached = self._fresh(key)
                 result = cached if cached is not None else fn()
-                if cached is None:
+                if cached is None and (cacheable is None or cacheable(result[0])):
                     with self._mu:
                         self._store(key, result)
             flight.result = result

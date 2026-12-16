@@ -68,3 +68,11 @@ CLIProxy is the `cliproxy` submodule (`Subjective-Technologies/CLIProxyAPI`). It
 `GET /healthz` is open. Every feature call requires the three headers above.
 
 The management panel is on the same host at `/management.html`. Sign in with the Firebase user id, the Firebase token, and the company name. CLIProxy stays on `127.0.0.1:8317`. `MANAGEMENT_PASSWORD` enables those routes. The config file is rewritten when the container starts, so panel edits last until the next start.
+
+## Automatic speech clues
+
+`POST /v1/features/virtuaglass_clue_v2_1` accepts only `{"input":{"context":["We chose Redis."],"current":"Why?"}}`. Earlier speech is ordered and limited to five nonblank strings and 1,200 characters combined. Current is a separate nonblank string of up to 4,000 characters. The canonical serialized input is limited to 16,000 UTF-8 bytes. Clients supply no instructions or model options.
+
+The existing authenticated feature handler sends the configured message model one system message from `clue_v2_1.py` and one user message containing the canonical JSON. Gate identity includes caller, feature, prompt digest, model and serialized input. The server caches a conservative subset of two-line responses. Clients must validate every reply. Silence and malformed responses are never stored as useful clues. Keep the existing response envelope and manual `/message` behavior. Bump the feature name and client namespace together when changing the prompt.
+
+Run `PYTHONPATH=src python -m pytest -q tests` with development dependencies. Roll out server support before enabling the corresponding desktop route. If reverting the service, first switch clients to observation mode or explicitly set `VG_SPEECH_ROUTE=legacy` and restart. No automatic fallback occurs on a missing feature.

@@ -11,7 +11,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import AuthError, authenticate
-from .features import MAX_INPUT_BYTES, FeatureError, get_feature, render_input
+from . import clue_v2_1
+from .features import validate_clue, MAX_INPUT_BYTES, FeatureError, get_feature, render_input
 from .gate import GateBusy, gate, request_key
 from .management_proxy import MANAGEMENT_ROUTES, forward_management
 from .proxy import ProxyError, complete, complete_message
@@ -145,14 +146,20 @@ def send_message(body: MessageBody, request: Request):
 @app.post("/v1/features/{feature_id}")
 def run_feature(feature_id: str, body: FeatureBody, request: Request):
     try:
-        authenticate(request.headers)
+        caller = authenticate(request.headers)
         feature = get_feature(feature_id)
+        clue = feature_id == clue_v2_1.FEATURE_ID
+        if clue:
+            validate_clue(body.input)
         user_text = render_input(body.input)
-        if len(user_text.encode("utf-8")) > MAX_INPUT_BYTES:
-            raise FeatureError("input_too_large")
+        identity = {"feature": feature_id, "input": user_text}
+        if clue:
+            identity.update(account=[caller.company, caller.user_id], model=feature.model,
+                            prompt=request_key(feature.system))
         output, model = gate.execute(
-            request_key(json.dumps({"feature": feature_id, "input": user_text}, separators=(",", ":"))),
+            request_key(json.dumps(identity, separators=(",", ":"))),
             lambda: complete(feature, user_text),
+            cacheable=clue_v2_1.cacheable if clue else None,
         )
     except AuthError as exc:
         return JSONResponse(status_code=exc.status, content={"error": exc.code})
