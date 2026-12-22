@@ -1,7 +1,7 @@
 """Call the feature gateway from any Subjective application.
 
 message() sends one message. request() calls a named feature. This client
-sends the Firebase headers. It does not choose a model or hold the CLIProxy key.
+sends the Firebase headers. It may name a model the server allows. It never holds the CLIProxy key.
 
 One process sends one message at a time. An identical message returns the
 saved reply instead of calling the API again.
@@ -37,8 +37,10 @@ class RequestsAI:
         self.firebase_token = firebase_token
         self._client = client
 
-    def message(self, text: str = "", images: list[dict] | None = None) -> str:
-        """Send one message and any images. Returns the model text."""
+    def message(self, text: str = "", images: list[dict] | None = None, model: str | None = None) -> str:
+        """Send one message and any images. model is optional; the server default is used without it.
+
+        Returns the model text."""
         if not isinstance(text, str):
             raise RequestsAIError(400, "bad_input")
         pictures = list(images or [])
@@ -47,6 +49,8 @@ class RequestsAI:
         payload: dict = {"message": text}
         if pictures:
             payload["images"] = pictures
+        if model:
+            payload["model"] = model
         key = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
         with _client_mu:
             cached = _client_cache.get(key)

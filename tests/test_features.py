@@ -13,6 +13,7 @@ from subjective_requests_ai.client import RequestsAI, RequestsAIError
 from subjective_requests_ai.proxy import ProxyError, complete, complete_message
 from subjective_requests_ai.gate import Gate
 from subjective_requests_ai import client as client_module
+from subjective_requests_ai import proxy as proxy_module
 from subjective_requests_ai.management_proxy import forward_bytes
 from subjective_requests_ai.runtime_config import render_cliproxy_config, write_auth_files
 
@@ -202,7 +203,7 @@ PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAh
 
 def test_http_message(monkeypatch):
     monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
-    monkeypatch.setattr(app_module, "complete_message", lambda text, images=None: ("Yes, I'm here.", "claude-sonnet-5"))
+    monkeypatch.setattr(app_module, "complete_message", lambda text, images=None, model=None: ("Yes, I'm here.", "claude-sonnet-5"))
     client = TestClient(app_module.app)
     response = client.post("/message", json={"message": "Hello, are you there?"})
     assert response.status_code == 200
@@ -236,7 +237,7 @@ def test_http_message_accepts_images(monkeypatch):
     monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
     seen = {}
 
-    def fake(text, images=None):
+    def fake(text, images=None, model=None):
         seen["text"] = text
         seen["images"] = images
         return "a red pixel", "claude-sonnet-5"
@@ -274,11 +275,109 @@ def test_http_message_rejects_too_many_images(monkeypatch):
     assert response.json()["error"] == "bad_image"
 
 
-def test_message_rejects_a_caller_chosen_model(monkeypatch):
+@pytest.fixture
+def no_model_cache(monkeypatch):
+    monkeypatch.setattr(proxy_module, "_models_cache", None)
+
+
+def test_message_uses_a_caller_chosen_model_from_the_allow_list(monkeypatch, no_model_cache):
     monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    monkeypatch.setenv("SUBJECTIVE_REQUESTS_AI_MODELS", "claude-opus-5-5, claude-haiku-5-5")
+    seen = {}
+
+    def fake(text, images=None, model=None):
+        seen["model"] = model
+        return "hi", model
+
+    monkeypatch.setattr(app_module, "complete_message", fake)
+    client = TestClient(app_module.app)
+    response = client.post("/message", json={"message": "hello from opus", "model": "claude-opus-5-5"})
+    assert response.status_code == 200
+    assert response.json() == {"model": "claude-opus-5-5", "output": "hi"}
+    assert seen["model"] == "claude-opus-5-5"
+
+
+def test_message_without_a_model_uses_the_server_default(monkeypatch, no_model_cache):
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    monkeypatch.delenv("SUBJECTIVE_REQUESTS_AI_MODEL", raising=False)
+    seen = {}
+
+    def fake(text, images=None, model=None):
+        seen["model"] = model
+        return "hi", model
+
+    monkeypatch.setattr(app_module, "complete_message", fake)
+    client = TestClient(app_module.app)
+    response = client.post("/message", json={"message": "hello from the default"})
+    assert response.status_code == 200
+    assert seen["model"] == "claude-sonnet-5"
+
+
+def test_message_rejects_a_model_outside_the_allow_list(monkeypatch, no_model_cache):
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    monkeypatch.setenv("SUBJECTIVE_REQUESTS_AI_MODELS", "claude-haiku-5-5")
+    monkeypatch.setattr(app_module, "complete_message", lambda *a, **k: pytest.fail("must not call Claude"))
     client = TestClient(app_module.app)
     response = client.post("/message", json={"message": "hello", "model": "claude-opus-5-5"})
-    assert response.status_code == 422
+    assert response.status_code == 400
+    assert response.json() == {"error": "unknown_model"}
+
+
+def test_allowed_models_come_from_cliproxy_when_no_list_is_set(monkeypatch, no_model_cache):
+    monkeypatch.delenv("SUBJECTIVE_REQUESTS_AI_MODELS", raising=False)
+    monkeypatch.setenv("CLIPROXY_API_KEY", "server-side-key")
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        assert request.url.path == "/v1/models"
+        assert request.headers["authorization"] == "Bearer server-side-key"
+        return httpx.Response(200, json={"data": [{"id": "claude-opus-5-5"}, {"id": "claude-haiku-5-5"}]})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    assert proxy_module.resolve_message_model("claude-opus-5-5", client=http) == "claude-opus-5-5"
+    assert proxy_module.resolve_message_model("claude-haiku-5-5", client=http) == "claude-haiku-5-5"
+    assert calls["n"] == 1
+    with pytest.raises(proxy_module.ModelRejected):
+        proxy_module.resolve_message_model("gpt-unknown", client=http)
+
+
+def test_message_cache_keeps_models_apart(monkeypatch, no_model_cache):
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    monkeypatch.setenv("SUBJECTIVE_REQUESTS_AI_MODELS", "claude-opus-5-5,claude-haiku-5-5")
+    monkeypatch.setattr(app_module, "complete_message", lambda text, images=None, model=None: (f"from {model}", model))
+    client = TestClient(app_module.app)
+    first = client.post("/message", json={"message": "same words, two models", "model": "claude-opus-5-5"})
+    second = client.post("/message", json={"message": "same words, two models", "model": "claude-haiku-5-5"})
+    assert first.json()["output"] == "from claude-opus-5-5"
+    assert second.json()["output"] == "from claude-haiku-5-5"
+
+
+def test_message_sends_the_chosen_model_to_cliproxy(monkeypatch):
+    monkeypatch.setenv("CLIPROXY_API_KEY", "server-side-key")
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"model": "claude-opus-5-5", "choices": [{"message": {"content": "ok"}}]})
+
+    output, model = complete_message("hello", model="claude-opus-5-5", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert seen["body"]["model"] == "claude-opus-5-5" and model == "claude-opus-5-5"
+
+
+def test_client_message_sends_the_model():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content) == {"message": "Which model?", "model": "claude-opus-5-5"}
+        return httpx.Response(200, json={"model": "claude-opus-5-5", "output": "opus"})
+
+    client = RequestsAI(
+        "https://requests-ai.subjectivetechnologies.com",
+        user_id="user-1",
+        company="Subjective Technologies",
+        firebase_token="firebase-token",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert client.message("Which model?", model="claude-opus-5-5") == "opus"
 
 
 def test_client_message_returns_the_text():
@@ -370,7 +469,7 @@ def test_rate_limit_is_retried_once(monkeypatch):
 def test_http_message_hides_a_claude_rate_limit(monkeypatch):
     monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
 
-    def fail(text, images=None):
+    def fail(text, images=None, model=None):
         raise ProxyError("rate_limited")
 
     monkeypatch.setattr(app_module, "complete_message", fail)

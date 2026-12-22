@@ -1,6 +1,6 @@
 # subjective_requests_ai
 
-Applications send one message. This service checks the caller, then asks CLIProxy. The application does not choose the model or the CLIProxy key. The model is `SUBJECTIVE_REQUESTS_AI_MODEL` (default `claude-sonnet-5`).
+Applications send one message. This service checks the caller, then asks CLIProxy. The application never holds the CLIProxy key. The default model is `SUBJECTIVE_REQUESTS_AI_MODEL` (default `claude-sonnet-5`); a `/message` call may name another one.
 
 ```http
 POST /message
@@ -25,11 +25,15 @@ Images are optional. Each image is base64, or a `data:` URL in `data`. Remote UR
 
 `message` may be empty when `images` is present. The reply is `{"model", "output"}`.
 
-The service sends one Claude call at a time. An identical message, including the same images, reuses that reply for 10 minutes. When the slot is full, or Claude answers 429, the response is HTTP 503 `busy` with `Retry-After: 5`. Callers wait and try once. They do not open another request while one is in flight.
+`model` is optional on `/message`:
 
-`CLIPROXY_CLAUDE_API_KEY` is the Anthropic API key CLIProxy uses for Claude. When it is set, Claude OAuth files are not written. Many desktops share this one key, so the single-call gate stays in front of it.
+```json
+{"message": "Hello, are you there?", "model": "claude-opus-5-5"}
+```
 
-The service sends one Claude call at a time. An identical message, including the same images, reuses that reply for 10 minutes. When the slot is full, or Claude answers 429, the response is HTTP 503 `busy` with `Retry-After: 5`. Callers wait and try once. They do not open another request while one is in flight.
+Without it the server default is used. When `SUBJECTIVE_REQUESTS_AI_MODELS` is set (comma-separated), only those models and the default are accepted. When it is not set, any model CLIProxy lists at `/v1/models` is accepted (the list is cached for 5 minutes). Any other name is HTTP 400 `unknown_model`, and Claude is not called. The reply's `model` is the model that answered. Named features still choose their own model; their input cannot name one.
+
+The service sends one Claude call at a time. An identical message, including the same images and model, reuses that reply for 10 minutes. When the slot is full, or Claude answers 429, the response is HTTP 503 `busy` with `Retry-After: 5`. Callers wait and try once. They do not open another request while one is in flight.
 
 `CLIPROXY_CLAUDE_API_KEY` is the Anthropic API key CLIProxy uses for Claude. When it is set, Claude OAuth files are not written. Many desktops share this one key, so the single-call gate stays in front of it.
 
@@ -45,6 +49,7 @@ ai = RequestsAI(
     firebase_token=token,
 )
 text = ai.message("Hello, are you there?")
+text = ai.message("Hello, are you there?", model="claude-opus-5-5")
 ```
 
 From JavaScript, `js/requestFeature.mjs`:

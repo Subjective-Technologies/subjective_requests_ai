@@ -14,6 +14,10 @@ DEFAULT_MESSAGE_MODEL = "claude-sonnet-5"
 DEFAULT_MAX_TOKENS = 1024
 PROXY_TIMEOUT_SECONDS = 120
 RATE_LIMIT_PAUSE_SECONDS = 2
+MODELS_TTL_SECONDS = 300
+MAX_MODEL_NAME = 128
+
+_models_cache: tuple[float, frozenset[str]] | None = None
 
 
 class ProxyError(Exception):
@@ -34,8 +38,69 @@ def message_model() -> str:
     return os.environ.get("SUBJECTIVE_REQUESTS_AI_MODEL", DEFAULT_MESSAGE_MODEL).strip() or DEFAULT_MESSAGE_MODEL
 
 
-def complete_message(user_text: str, images: list[str] | None = None, *, client: httpx.Client | None = None) -> tuple[str, str]:
-    """One user message. images are data URLs. The server chooses the model."""
+def allowed_models(*, client: httpx.Client | None = None) -> frozenset[str]:
+    """Models a caller may name.
+
+    SUBJECTIVE_REQUESTS_AI_MODELS (comma-separated) limits the choice when it is set.
+    Otherwise the caller may name any model CLIProxy lists at /v1/models.
+    The server default is always allowed.
+    """
+    configured = {name.strip() for name in os.environ.get("SUBJECTIVE_REQUESTS_AI_MODELS", "").split(",") if name.strip()}
+    if configured:
+        return frozenset(configured | {message_model()})
+    return frozenset(_proxy_models(client=client) | {message_model()})
+
+
+def _proxy_models(*, client: httpx.Client | None) -> frozenset[str]:
+    global _models_cache
+    now = time.monotonic()
+    if _models_cache is not None and _models_cache[0] > now:
+        return _models_cache[1]
+    key = proxy_api_key()
+    if not key:
+        raise ProxyError("proxy_unconfigured")
+    owns_client = client is None
+    client = client or httpx.Client(timeout=PROXY_TIMEOUT_SECONDS, trust_env=False)
+    try:
+        try:
+            response = client.get(proxy_url() + "/models", headers={"Authorization": f"Bearer {key}"})
+        except httpx.HTTPError as exc:
+            raise ProxyError("proxy_unreachable") from exc
+    finally:
+        if owns_client:
+            client.close()
+    if response.status_code != 200:
+        raise ProxyError("proxy_rejected")
+    try:
+        names = frozenset(str(item["id"]) for item in response.json()["data"] if item.get("id"))
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ProxyError("proxy_rejected") from exc
+    _models_cache = (now + MODELS_TTL_SECONDS, names)
+    return names
+
+
+def resolve_message_model(requested: str | None, *, client: httpx.Client | None = None) -> str:
+    """The model for one /message call: the caller's choice if allowed, else the server default."""
+    name = (requested or "").strip()
+    if not name:
+        return message_model()
+    if len(name) > MAX_MODEL_NAME or name not in allowed_models(client=client):
+        raise ModelRejected()
+    return name
+
+
+class ModelRejected(Exception):
+    """The caller named a model this server does not offer."""
+
+
+def complete_message(
+    user_text: str,
+    images: list[str] | None = None,
+    *,
+    model: str | None = None,
+    client: httpx.Client | None = None,
+) -> tuple[str, str]:
+    """One user message. images are data URLs. model defaults to the server's model."""
     content: str | list = user_text
     if images:
         parts: list[dict] = []
@@ -45,7 +110,7 @@ def complete_message(user_text: str, images: list[str] | None = None, *, client:
             parts.append({"type": "image_url", "image_url": {"url": url}})
         content = parts
     return _complete(
-        model=message_model(),
+        model=model or message_model(),
         messages=[{"role": "user", "content": content}],
         max_tokens=DEFAULT_MAX_TOKENS,
         client=client,

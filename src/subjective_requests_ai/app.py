@@ -15,7 +15,7 @@ from . import clue_v2_1
 from .features import validate_clue, MAX_INPUT_BYTES, FeatureError, get_feature, render_input
 from .gate import GateBusy, gate, request_key
 from .management_proxy import MANAGEMENT_ROUTES, forward_management
-from .proxy import ProxyError, complete, complete_message
+from .proxy import ModelRejected, ProxyError, complete, complete_message, resolve_message_model
 
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
 MAX_IMAGES = 4
@@ -40,6 +40,7 @@ class MessageBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     message: str = ""
     images: list[ImageBody] = Field(default_factory=list)
+    model: str | None = None
 
 
 class FeatureBody(BaseModel):
@@ -130,14 +131,17 @@ def send_message(body: MessageBody, request: Request):
             raise FeatureError("bad_input")
         if text and len(text.encode("utf-8")) > MAX_INPUT_BYTES:
             raise FeatureError("input_too_large")
+        chosen = resolve_message_model(body.model)
         output, model = gate.execute(
-            request_key(json.dumps({"message": text, "images": images}, separators=(",", ":"))),
-            lambda: complete_message(text, images),
+            request_key(json.dumps({"message": text, "images": images, "model": chosen}, separators=(",", ":"))),
+            lambda: complete_message(text, images, model=chosen),
         )
     except AuthError as exc:
         return JSONResponse(status_code=exc.status, content={"error": exc.code})
     except FeatureError as exc:
         return JSONResponse(status_code=400, content={"error": exc.code})
+    except ModelRejected:
+        return JSONResponse(status_code=400, content={"error": "unknown_model"})
     except (ProxyError, GateBusy) as exc:
         return _upstream_error(exc)
     return {"model": model, "output": output}

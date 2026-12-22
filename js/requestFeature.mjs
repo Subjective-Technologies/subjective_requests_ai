@@ -3,10 +3,11 @@
  *
  * sendMessage(baseUrl, "Hello, are you there?", { userId, company, firebaseToken })
  * sendMessage(baseUrl, "What is in this picture?", auth, [{ media_type: "image/png", data: base64 }])
+ * sendMessage(baseUrl, "Hello", auth, [], { model: "claude-opus-5-5" })
  * requestFeature(baseUrl, "rewrite_note", { text: "hello" }, auth)
  * both return the model text.
  */
-export async function sendMessage(baseUrl, message, auth, images) {
+export async function sendMessage(baseUrl, message, auth, images, options) {
   const text = typeof message === "string" ? message : "";
   const pictures = Array.isArray(images) ? images : [];
   if (!text.trim() && pictures.length === 0) {
@@ -14,6 +15,8 @@ export async function sendMessage(baseUrl, message, auth, images) {
   }
   const payload = { message: text };
   if (pictures.length) payload.images = pictures;
+  const model = options && typeof options.model === "string" ? options.model.trim() : "";
+  if (model) payload.model = model;
   return postJson(baseUrl, "/message", payload, auth);
 }
 
