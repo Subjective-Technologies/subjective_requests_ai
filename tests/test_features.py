@@ -681,3 +681,10 @@ def test_http_message_reports_usage_and_a_repeat_costs_nothing(monkeypatch):
     assert first.json() == {"model": "claude-sonnet-5", "output": "4", "cached": False, "usage": usage}
     assert second.json() == {"model": "claude-sonnet-5", "output": "4", "cached": True, "usage": None}
     assert calls["n"] == 1
+
+
+def test_healthz_says_where_cliproxy_settings_live(monkeypatch):
+    monkeypatch.delenv("OBJECTSTORE_ENDPOINT", raising=False)
+    assert TestClient(app_module.app).get("/healthz").json() == {"ok": True, "cliproxy_settings": "local"}
+    monkeypatch.setenv("OBJECTSTORE_ENDPOINT", "https://example.r2.cloudflarestorage.com")
+    assert TestClient(app_module.app).get("/healthz").json() == {"ok": True, "cliproxy_settings": "object"}

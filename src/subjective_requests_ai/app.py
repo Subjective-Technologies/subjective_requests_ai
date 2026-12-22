@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import os
 import re
 
 from fastapi import FastAPI, Request
@@ -65,7 +66,10 @@ async def limit_message_body(request: Request, call_next):
 
 @app.get("/healthz")
 def healthz():
-    return {"ok": True}
+    # "object": CLIProxy settings live in the bucket and survive restarts.
+    # "local": they are rebuilt from the environment at every start.
+    store = "object" if os.environ.get("OBJECTSTORE_ENDPOINT", "").strip() else "local"
+    return {"ok": True, "cliproxy_settings": store}
 
 
 def image_data_urls(images: list[ImageBody]) -> list[str]:
