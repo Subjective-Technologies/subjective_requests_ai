@@ -48,7 +48,7 @@ def test_feature_call_uses_the_server_key(monkeypatch, feature):
             "choices": [{"message": {"content": "rewritten"}}],
         })
 
-    output, model = complete(
+    output, model, _usage = complete(
         FEATURES["rewrite_note"],
         render_input({"text": "hello"}),
         client=httpx.Client(transport=httpx.MockTransport(handler)),
@@ -189,7 +189,7 @@ def test_message_uses_the_server_model(monkeypatch):
             "choices": [{"message": {"content": "Yes, I'm here."}}],
         })
 
-    output, model = complete_message(
+    output, model, _usage = complete_message(
         "Hello, are you there?",
         client=httpx.Client(transport=httpx.MockTransport(handler)),
     )
@@ -207,7 +207,7 @@ def test_http_message(monkeypatch):
     client = TestClient(app_module.app)
     response = client.post("/message", json={"message": "Hello, are you there?"})
     assert response.status_code == 200
-    assert response.json() == {"model": "claude-sonnet-5", "output": "Yes, I'm here."}
+    assert response.json() == {"model": "claude-sonnet-5", "output": "Yes, I'm here.", "cached": False, "usage": None}
 
 
 def test_message_sends_images(monkeypatch):
@@ -221,7 +221,7 @@ def test_message_sends_images(monkeypatch):
             "choices": [{"message": {"content": "a red pixel"}}],
         })
 
-    output, model = complete_message(
+    output, model, _usage = complete_message(
         "What is in these pictures?",
         [f"data:image/png;base64,{PNG}", f"data:image/png;base64,{PNG}"],
         client=httpx.Client(transport=httpx.MockTransport(handler)),
@@ -293,7 +293,7 @@ def test_message_uses_a_caller_chosen_model_from_the_allow_list(monkeypatch, no_
     client = TestClient(app_module.app)
     response = client.post("/message", json={"message": "hello from opus", "model": "claude-opus-5-5"})
     assert response.status_code == 200
-    assert response.json() == {"model": "claude-opus-5-5", "output": "hi"}
+    assert response.json() == {"model": "claude-opus-5-5", "output": "hi", "cached": False, "usage": None}
     assert seen["model"] == "claude-opus-5-5"
 
 
@@ -361,7 +361,7 @@ def test_message_sends_the_chosen_model_to_cliproxy(monkeypatch):
         seen["body"] = json.loads(request.content)
         return httpx.Response(200, json={"model": "claude-opus-5-5", "choices": [{"message": {"content": "ok"}}]})
 
-    output, model = complete_message("hello", model="claude-opus-5-5", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    output, model, _usage = complete_message("hello", model="claude-opus-5-5", client=httpx.Client(transport=httpx.MockTransport(handler)))
     assert seen["body"]["model"] == "claude-opus-5-5" and model == "claude-opus-5-5"
 
 
@@ -461,7 +461,7 @@ def test_rate_limit_is_retried_once(monkeypatch):
             return httpx.Response(429, json={"error": "rate"})
         return httpx.Response(200, json={"model": "claude-sonnet-5", "choices": [{"message": {"content": "ok"}}]})
 
-    output, _model = complete_message("hello", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    output, _model, _usage = complete_message("hello", client=httpx.Client(transport=httpx.MockTransport(handler)))
     assert output == "ok"
     assert seen["n"] == 2
 
@@ -596,7 +596,7 @@ def test_http_message_with_a_provider(monkeypatch, no_model_cache):
     client = TestClient(app_module.app)
     response = client.post("/message", json={"message": "hello via deepseek", "provider": "deepseek"})
     assert response.status_code == 200
-    assert response.json() == {"provider": "deepseek", "model": "deepseek-flash", "output": "hello"}
+    assert response.json() == {"provider": "deepseek", "model": "deepseek-flash", "output": "hello", "cached": False, "usage": None}
     assert seen["model"] == "deepseek/deepseek-flash"
 
 
@@ -640,3 +640,44 @@ def test_client_message_sends_the_provider():
         client=httpx.Client(transport=httpx.MockTransport(handler)),
     )
     assert client.message("Which provider?", provider="deepseek") == "deepseek"
+
+
+USAGE = {"prompt_tokens": 36, "completion_tokens": 10, "total_tokens": 46,
+         "prompt_tokens_details": {"cached_tokens": 4}, "completion_tokens_details": {"reasoning_tokens": 8}}
+
+
+def test_message_returns_cliproxy_token_usage(monkeypatch):
+    monkeypatch.setenv("CLIPROXY_API_KEY", "server-side-key")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"model": "deepseek-flash", "usage": USAGE,
+                                         "choices": [{"message": {"content": "4"}}]})
+
+    output, model, usage = complete_message("2+2?", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert (output, model) == ("4", "deepseek-flash")
+    assert usage == {"input_tokens": 36, "output_tokens": 10, "reasoning_tokens": 8, "cached_tokens": 4}
+
+
+def test_missing_or_odd_usage_is_none():
+    assert proxy_module.token_usage(None) is None
+    assert proxy_module.token_usage({"total_tokens": 5}) is None
+    assert proxy_module.token_usage({"prompt_tokens": "12", "completion_tokens": 3}) == {
+        "input_tokens": None, "output_tokens": 3, "reasoning_tokens": None, "cached_tokens": None}
+
+
+def test_http_message_reports_usage_and_a_repeat_costs_nothing(monkeypatch):
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    usage = {"input_tokens": 36, "output_tokens": 10, "reasoning_tokens": 8, "cached_tokens": 0}
+    calls = {"n": 0}
+
+    def fake(text, images=None, model=None):
+        calls["n"] += 1
+        return "4", "claude-sonnet-5", usage
+
+    monkeypatch.setattr(app_module, "complete_message", fake)
+    client = TestClient(app_module.app)
+    first = client.post("/message", json={"message": "token usage repeat check"})
+    second = client.post("/message", json={"message": "token usage repeat check"})
+    assert first.json() == {"model": "claude-sonnet-5", "output": "4", "cached": False, "usage": usage}
+    assert second.json() == {"model": "claude-sonnet-5", "output": "4", "cached": True, "usage": None}
+    assert calls["n"] == 1

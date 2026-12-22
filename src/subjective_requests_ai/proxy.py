@@ -159,7 +159,7 @@ def complete_message(
     *,
     model: str | None = None,
     client: httpx.Client | None = None,
-) -> tuple[str, str]:
+) -> tuple[str, str, dict | None]:
     """One user message. images are data URLs. model defaults to the server's model."""
     content: str | list = user_text
     if images:
@@ -177,7 +177,7 @@ def complete_message(
     )
 
 
-def complete(feature: Feature, user_text: str, *, client: httpx.Client | None = None) -> tuple[str, str]:
+def complete(feature: Feature, user_text: str, *, client: httpx.Client | None = None) -> tuple[str, str, dict | None]:
     return _complete(
         model=feature.model,
         messages=[
@@ -189,7 +189,7 @@ def complete(feature: Feature, user_text: str, *, client: httpx.Client | None = 
     )
 
 
-def _complete(model: str, messages: list, max_tokens: int, *, client: httpx.Client | None) -> tuple[str, str]:
+def _complete(model: str, messages: list, max_tokens: int, *, client: httpx.Client | None) -> tuple[str, str, dict | None]:
     key = proxy_api_key()
     url = proxy_url()
     parts = urlsplit(url)
@@ -220,7 +220,8 @@ def _post(client: httpx.Client, url: str, key: str, body: dict) -> httpx.Respons
         raise ProxyError("proxy_unreachable") from exc
 
 
-def _read(response: httpx.Response, model: str) -> tuple[str, str]:
+def _read(response: httpx.Response, model: str) -> tuple[str, str, dict | None]:
+    """The reply text, the model that answered, and CLIProxy's token usage for this call."""
     if response.status_code == 429:
         raise ProxyError("rate_limited")
     if response.status_code != 200:
@@ -233,4 +234,31 @@ def _read(response: httpx.Response, model: str) -> tuple[str, str]:
         raise ProxyError("proxy_rejected") from exc
     if not isinstance(message, str) or not message.strip():
         raise ProxyError("proxy_rejected")
-    return message, model
+    return message, model, token_usage(data.get("usage"))
+
+
+def token_usage(raw) -> dict | None:
+    """CLIProxy's OpenAI-format usage as input, output, reasoning and cached token counts.
+
+    None when CLIProxy sent no usage. reasoning_tokens is part of output_tokens and
+    cached_tokens is part of input_tokens, as the provider reports them.
+    """
+    if not isinstance(raw, dict):
+        return None
+    prompt_details = raw.get("prompt_tokens_details") if isinstance(raw.get("prompt_tokens_details"), dict) else {}
+    completion_details = raw.get("completion_tokens_details") if isinstance(raw.get("completion_tokens_details"), dict) else {}
+    usage = {
+        "input_tokens": _count(raw.get("prompt_tokens")),
+        "output_tokens": _count(raw.get("completion_tokens")),
+        "reasoning_tokens": _count(completion_details.get("reasoning_tokens")),
+        "cached_tokens": _count(prompt_details.get("cached_tokens")),
+    }
+    if usage["input_tokens"] is None and usage["output_tokens"] is None:
+        return None
+    return usage
+
+
+def _count(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value

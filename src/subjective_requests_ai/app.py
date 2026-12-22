@@ -133,9 +133,15 @@ def send_message(body: MessageBody, request: Request):
         if text and len(text.encode("utf-8")) > MAX_INPUT_BYTES:
             raise FeatureError("input_too_large")
         chosen = resolve_message_model(body.model, body.provider)
-        output, model = gate.execute(
+        called = []
+
+        def call_claude():
+            called.append(True)
+            return complete_message(text, images, model=chosen)
+
+        output, model, *extra = gate.execute(
             request_key(json.dumps({"message": text, "images": images, "model": chosen}, separators=(",", ":"))),
-            lambda: complete_message(text, images, model=chosen),
+            call_claude,
         )
     except AuthError as exc:
         return JSONResponse(status_code=exc.status, content={"error": exc.code})
@@ -145,9 +151,13 @@ def send_message(body: MessageBody, request: Request):
         return JSONResponse(status_code=400, content={"error": exc.code})
     except (ProxyError, GateBusy) as exc:
         return _upstream_error(exc)
+    # A reply from the cache, or from an identical call already in flight, cost no tokens.
+    cached = not called
+    usage = None if cached or not extra else extra[0]
+    reply: dict = {"model": model, "output": output, "cached": cached, "usage": usage}
     if body.provider and body.provider.strip():
-        return {"provider": body.provider.strip(), "model": model, "output": output}
-    return {"model": model, "output": output}
+        reply = {"provider": body.provider.strip(), **reply}
+    return reply
 
 
 @app.post("/v1/features/{feature_id}")
@@ -163,7 +173,7 @@ def run_feature(feature_id: str, body: FeatureBody, request: Request):
         if clue:
             identity.update(account=[caller.company, caller.user_id], model=feature.model,
                             prompt=request_key(feature.system))
-        output, model = gate.execute(
+        output, model, *_usage = gate.execute(
             request_key(json.dumps(identity, separators=(",", ":"))),
             lambda: complete(feature, user_text),
             cacheable=clue_v2_1.cacheable if clue else None,

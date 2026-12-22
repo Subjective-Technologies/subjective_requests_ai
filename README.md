@@ -41,6 +41,15 @@ Without it the server default is used. When `SUBJECTIVE_REQUESTS_AI_MODELS` is s
 
 The service sends `<provider>/<model>` to CLIProxy, which uses only the connection with that prefix. Without `model` the provider default is used (`claude-sonnet-5`, `deepseek-flash`; override with `SUBJECTIVE_REQUESTS_AI_PROVIDER_MODELS="claude=...,deepseek=..."`). A provider CLIProxy does not offer is HTTP 400 `unknown_provider`; a model that provider does not offer is `unknown_model`; a provider without a default and no `model` is `model_required`. The reply adds `"provider"` when one was named.
 
+Every `/message` reply also has `cached` and `usage`:
+
+```json
+{"model": "deepseek-flash", "output": "4", "cached": false,
+ "usage": {"input_tokens": 36, "output_tokens": 10, "reasoning_tokens": 8, "cached_tokens": 0}}
+```
+
+`usage` is CLIProxy's token count for this call (`reasoning_tokens` is part of `output_tokens`, `cached_tokens` part of `input_tokens`). A reply served from the 10-minute cache, or from an identical call already in flight, has `cached: true` and `usage: null`, because it cost nothing. `usage` is also null when CLIProxy reports none.
+
 The service sends one Claude call at a time. An identical message, including the same images and model, reuses that reply for 10 minutes. When the slot is full, or Claude answers 429, the response is HTTP 503 `busy` with `Retry-After: 5`. Callers wait and try once. They do not open another request while one is in flight.
 
 `CLIPROXY_CLAUDE_API_KEY` is the Anthropic API key CLIProxy uses for Claude. When it is set, Claude OAuth files are not written. Many desktops share this one key, so the single-call gate stays in front of it.
