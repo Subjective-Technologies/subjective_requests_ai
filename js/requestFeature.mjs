@@ -4,6 +4,7 @@
  * sendMessage(baseUrl, "Hello, are you there?", { userId, company, firebaseToken })
  * sendMessage(baseUrl, "What is in this picture?", auth, [{ media_type: "image/png", data: base64 }])
  * sendMessage(baseUrl, "Hello", auth, [], { model: "claude-opus-5-5" })
+ * sendMessage(baseUrl, "Hello", auth, [], { provider: "deepseek", model: "deepseek-flash" })
  * requestFeature(baseUrl, "rewrite_note", { text: "hello" }, auth)
  * both return the model text.
  */
@@ -17,6 +18,8 @@ export async function sendMessage(baseUrl, message, auth, images, options) {
   if (pictures.length) payload.images = pictures;
   const model = options && typeof options.model === "string" ? options.model.trim() : "";
   if (model) payload.model = model;
+  const provider = options && typeof options.provider === "string" ? options.provider.trim() : "";
+  if (provider) payload.provider = provider;
   return postJson(baseUrl, "/message", payload, auth);
 }
 

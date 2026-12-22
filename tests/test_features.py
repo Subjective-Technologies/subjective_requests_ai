@@ -518,3 +518,125 @@ def test_client_sends_one_identical_message(monkeypatch):
         thread.join()
     assert seen["n"] == 1
     assert results == ["once", "once", "once"]
+
+
+def _cliproxy_models(*ids):
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/models"
+        return httpx.Response(200, json={"data": [{"id": name} for name in ids]})
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+OFFERED = ("claude-sonnet-5", "claude/claude-sonnet-5", "claude/claude-opus-5-5",
+           "deepseek-flash", "deepseek/deepseek-flash", "deepseek/deepseek-v4-pro")
+
+
+def test_provider_prefixes_the_model(monkeypatch, no_model_cache):
+    monkeypatch.delenv("SUBJECTIVE_REQUESTS_AI_MODELS", raising=False)
+    monkeypatch.setenv("CLIPROXY_API_KEY", "server-side-key")
+    http = _cliproxy_models(*OFFERED)
+    assert proxy_module.resolve_message_model("deepseek-v4-pro", "deepseek", client=http) == "deepseek/deepseek-v4-pro"
+    assert proxy_module.resolve_message_model("deepseek/deepseek-v4-pro", "deepseek", client=http) == "deepseek/deepseek-v4-pro"
+    assert proxy_module.resolve_message_model("claude-opus-5-5", "claude", client=http) == "claude/claude-opus-5-5"
+
+
+def test_provider_without_a_model_uses_the_provider_default(monkeypatch, no_model_cache):
+    monkeypatch.delenv("SUBJECTIVE_REQUESTS_AI_MODELS", raising=False)
+    monkeypatch.delenv("SUBJECTIVE_REQUESTS_AI_PROVIDER_MODELS", raising=False)
+    monkeypatch.setenv("CLIPROXY_API_KEY", "server-side-key")
+    http = _cliproxy_models(*OFFERED)
+    assert proxy_module.resolve_message_model(None, "deepseek", client=http) == "deepseek/deepseek-flash"
+    assert proxy_module.resolve_message_model("", "claude", client=http) == "claude/claude-sonnet-5"
+    monkeypatch.setenv("SUBJECTIVE_REQUESTS_AI_PROVIDER_MODELS", "deepseek=deepseek-v4-pro")
+    assert proxy_module.resolve_message_model(None, "deepseek", client=http) == "deepseek/deepseek-v4-pro"
+
+
+def test_unknown_provider_and_model_are_rejected(monkeypatch, no_model_cache):
+    monkeypatch.delenv("SUBJECTIVE_REQUESTS_AI_MODELS", raising=False)
+    monkeypatch.setenv("CLIPROXY_API_KEY", "server-side-key")
+    http = _cliproxy_models(*OFFERED)
+    for provider, model, code in [
+        ("openai", "gpt-5", "unknown_provider"),
+        ("Deep Seek", None, "unknown_provider"),
+        ("deepseek", "claude-opus-5-5", "unknown_model"),
+        ("grok", None, "unknown_provider"),
+    ]:
+        with pytest.raises(proxy_module.ModelRejected) as caught:
+            proxy_module.resolve_message_model(model, provider, client=http)
+        assert caught.value.code == code
+
+
+def test_provider_with_no_default_needs_a_model(monkeypatch, no_model_cache):
+    monkeypatch.setenv("CLIPROXY_API_KEY", "server-side-key")
+    http = _cliproxy_models("kimi/kimi-k2")
+    with pytest.raises(proxy_module.ModelRejected) as caught:
+        proxy_module.resolve_message_model(None, "kimi", client=http)
+    assert caught.value.code == "model_required"
+
+
+def test_allow_list_applies_to_provider_models(monkeypatch, no_model_cache):
+    monkeypatch.setenv("SUBJECTIVE_REQUESTS_AI_MODELS", "claude-haiku-5-5")
+    monkeypatch.setenv("CLIPROXY_API_KEY", "server-side-key")
+    http = _cliproxy_models(*OFFERED)
+    assert proxy_module.resolve_message_model(None, "deepseek", client=http) == "deepseek/deepseek-flash"
+    with pytest.raises(proxy_module.ModelRejected):
+        proxy_module.resolve_message_model("deepseek-v4-pro", "deepseek", client=http)
+
+
+def test_http_message_with_a_provider(monkeypatch, no_model_cache):
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    monkeypatch.setattr(app_module, "resolve_message_model", lambda model, provider: f"{provider}/{model or 'deepseek-flash'}")
+    seen = {}
+
+    def fake(text, images=None, model=None):
+        seen["model"] = model
+        return "hello", "deepseek-flash"
+
+    monkeypatch.setattr(app_module, "complete_message", fake)
+    client = TestClient(app_module.app)
+    response = client.post("/message", json={"message": "hello via deepseek", "provider": "deepseek"})
+    assert response.status_code == 200
+    assert response.json() == {"provider": "deepseek", "model": "deepseek-flash", "output": "hello"}
+    assert seen["model"] == "deepseek/deepseek-flash"
+
+
+def test_http_message_reports_an_unknown_provider(monkeypatch):
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+
+    def reject(model, provider):
+        raise proxy_module.ModelRejected("unknown_provider")
+
+    monkeypatch.setattr(app_module, "resolve_message_model", reject)
+    client = TestClient(app_module.app)
+    response = client.post("/message", json={"message": "hello", "provider": "openai"})
+    assert response.status_code == 400
+    assert response.json() == {"error": "unknown_provider"}
+
+
+def test_config_gives_each_provider_its_prefix(tmp_path):
+    text = render_cliproxy_config(api_key="server-key", auth_dir=str(tmp_path),
+                                  claude_api_key="sk-test-claude", deepseek_api_key="sk-test-deepseek")
+    assert text.count("api-keys:\n") == 2
+    assert 'prefix: "claude"' in text and 'prefix: "deepseek"' in text
+    assert 'base-url: "https://api.deepseek.com/v1"' in text
+    assert 'api-key: "sk-test-deepseek"' in text
+    assert '- name: "deepseek-flash"' in text and '- name: "deepseek-v4-pro"' in text
+    only_claude = render_cliproxy_config(api_key="server-key", auth_dir=str(tmp_path), claude_api_key="sk-test-claude")
+    assert "openai-compatibility" not in only_claude
+    neither = render_cliproxy_config(api_key="server-key", auth_dir=str(tmp_path))
+    assert neither.count("api-keys:") == 1
+
+
+def test_client_message_sends_the_provider():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert json.loads(request.content) == {"message": "Which provider?", "provider": "deepseek"}
+        return httpx.Response(200, json={"provider": "deepseek", "model": "deepseek-flash", "output": "deepseek"})
+
+    client = RequestsAI(
+        "https://requests-ai.subjectivetechnologies.com",
+        user_id="user-1",
+        company="Subjective Technologies",
+        firebase_token="firebase-token",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert client.message("Which provider?", provider="deepseek") == "deepseek"

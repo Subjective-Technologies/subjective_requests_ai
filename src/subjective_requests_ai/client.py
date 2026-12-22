@@ -37,8 +37,17 @@ class RequestsAI:
         self.firebase_token = firebase_token
         self._client = client
 
-    def message(self, text: str = "", images: list[dict] | None = None, model: str | None = None) -> str:
-        """Send one message and any images. model is optional; the server default is used without it.
+    def message(
+        self,
+        text: str = "",
+        images: list[dict] | None = None,
+        model: str | None = None,
+        provider: str | None = None,
+    ) -> str:
+        """Send one message and any images. model and provider are optional.
+
+        provider names the CLIProxy API-key connection ("claude", "deepseek").
+        Without them the server default is used.
 
         Returns the model text."""
         if not isinstance(text, str):
@@ -51,6 +60,8 @@ class RequestsAI:
             payload["images"] = pictures
         if model:
             payload["model"] = model
+        if provider:
+            payload["provider"] = provider
         key = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
         with _client_mu:
             cached = _client_cache.get(key)

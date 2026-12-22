@@ -41,6 +41,7 @@ class MessageBody(BaseModel):
     message: str = ""
     images: list[ImageBody] = Field(default_factory=list)
     model: str | None = None
+    provider: str | None = None
 
 
 class FeatureBody(BaseModel):
@@ -131,7 +132,7 @@ def send_message(body: MessageBody, request: Request):
             raise FeatureError("bad_input")
         if text and len(text.encode("utf-8")) > MAX_INPUT_BYTES:
             raise FeatureError("input_too_large")
-        chosen = resolve_message_model(body.model)
+        chosen = resolve_message_model(body.model, body.provider)
         output, model = gate.execute(
             request_key(json.dumps({"message": text, "images": images, "model": chosen}, separators=(",", ":"))),
             lambda: complete_message(text, images, model=chosen),
@@ -140,10 +141,12 @@ def send_message(body: MessageBody, request: Request):
         return JSONResponse(status_code=exc.status, content={"error": exc.code})
     except FeatureError as exc:
         return JSONResponse(status_code=400, content={"error": exc.code})
-    except ModelRejected:
-        return JSONResponse(status_code=400, content={"error": "unknown_model"})
+    except ModelRejected as exc:
+        return JSONResponse(status_code=400, content={"error": exc.code})
     except (ProxyError, GateBusy) as exc:
         return _upstream_error(exc)
+    if body.provider and body.provider.strip():
+        return {"provider": body.provider.strip(), "model": model, "output": output}
     return {"model": model, "output": output}
 
 

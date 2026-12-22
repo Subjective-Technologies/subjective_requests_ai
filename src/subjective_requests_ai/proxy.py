@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from urllib.parse import urlsplit
 
@@ -45,7 +46,7 @@ def allowed_models(*, client: httpx.Client | None = None) -> frozenset[str]:
     Otherwise the caller may name any model CLIProxy lists at /v1/models.
     The server default is always allowed.
     """
-    configured = {name.strip() for name in os.environ.get("SUBJECTIVE_REQUESTS_AI_MODELS", "").split(",") if name.strip()}
+    configured = _configured_models()
     if configured:
         return frozenset(configured | {message_model()})
     return frozenset(_proxy_models(client=client) | {message_model()})
@@ -79,18 +80,77 @@ def _proxy_models(*, client: httpx.Client | None) -> frozenset[str]:
     return names
 
 
-def resolve_message_model(requested: str | None, *, client: httpx.Client | None = None) -> str:
-    """The model for one /message call: the caller's choice if allowed, else the server default."""
-    name = (requested or "").strip()
-    if not name:
-        return message_model()
-    if len(name) > MAX_MODEL_NAME or name not in allowed_models(client=client):
-        raise ModelRejected()
-    return name
+PROVIDER_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+DEFAULT_PROVIDER_MODELS = {"claude": "claude-sonnet-5", "deepseek": "deepseek-flash"}
 
 
 class ModelRejected(Exception):
-    """The caller named a model this server does not offer."""
+    """The caller named a model or provider this server does not offer."""
+
+    def __init__(self, code: str = "unknown_model"):
+        self.code = code
+        super().__init__(code)
+
+
+def provider_default_model(provider: str) -> str:
+    """The model used when a caller names a provider and no model.
+
+    SUBJECTIVE_REQUESTS_AI_PROVIDER_MODELS is "claude=claude-sonnet-5,deepseek=deepseek-flash".
+    """
+    defaults = dict(DEFAULT_PROVIDER_MODELS)
+    for pair in os.environ.get("SUBJECTIVE_REQUESTS_AI_PROVIDER_MODELS", "").split(","):
+        name, _, model = pair.partition("=")
+        if name.strip() and model.strip():
+            defaults[name.strip()] = model.strip()
+    return defaults.get(provider, "")
+
+
+def resolve_message_model(
+    requested: str | None,
+    provider: str | None = None,
+    *,
+    client: httpx.Client | None = None,
+) -> str:
+    """The model name sent to CLIProxy for one /message call.
+
+    Without provider: the caller's model if allowed, else the server default.
+    With provider: "<provider>/<model>". CLIProxy sends a prefixed name only to the
+    API-key connection whose prefix is that provider.
+    """
+    name = (requested or "").strip()
+    chosen_provider = (provider or "").strip()
+    if not chosen_provider:
+        if not name:
+            return message_model()
+        if len(name) > MAX_MODEL_NAME or name not in allowed_models(client=client):
+            raise ModelRejected("unknown_model")
+        return name
+    if not PROVIDER_NAME.match(chosen_provider):
+        raise ModelRejected("unknown_provider")
+    offered = _proxy_models(client=client)
+    if not any(model.startswith(chosen_provider + "/") for model in offered):
+        raise ModelRejected("unknown_provider")
+    if name.startswith(chosen_provider + "/"):
+        name = name[len(chosen_provider) + 1:]
+    default = provider_default_model(chosen_provider)
+    name = name or default
+    if not name:
+        raise ModelRejected("model_required")
+    full = f"{chosen_provider}/{name}"
+    if len(full) > MAX_MODEL_NAME:
+        raise ModelRejected("unknown_model")
+    configured = _configured_models()
+    if configured:
+        allowed = full in configured or name in configured or name == default
+    else:
+        allowed = full in offered or name == default
+    if not allowed:
+        raise ModelRejected("unknown_model")
+    return full
+
+
+def _configured_models() -> set[str]:
+    return {name.strip() for name in os.environ.get("SUBJECTIVE_REQUESTS_AI_MODELS", "").split(",") if name.strip()}
 
 
 def complete_message(

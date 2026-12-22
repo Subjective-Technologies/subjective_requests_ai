@@ -33,6 +33,14 @@ Images are optional. Each image is base64, or a `data:` URL in `data`. Remote UR
 
 Without it the server default is used. When `SUBJECTIVE_REQUESTS_AI_MODELS` is set (comma-separated), only those models and the default are accepted. When it is not set, any model CLIProxy lists at `/v1/models` is accepted (the list is cached for 5 minutes). Any other name is HTTP 400 `unknown_model`, and Claude is not called. The reply's `model` is the model that answered. Named features still choose their own model; their input cannot name one.
 
+`provider` is optional on `/message` and names the CLIProxy API-key connection, `claude` or `deepseek`:
+
+```json
+{"message": "Hello, are you there?", "provider": "deepseek", "model": "deepseek-v4-pro"}
+```
+
+The service sends `<provider>/<model>` to CLIProxy, which uses only the connection with that prefix. Without `model` the provider default is used (`claude-sonnet-5`, `deepseek-flash`; override with `SUBJECTIVE_REQUESTS_AI_PROVIDER_MODELS="claude=...,deepseek=..."`). A provider CLIProxy does not offer is HTTP 400 `unknown_provider`; a model that provider does not offer is `unknown_model`; a provider without a default and no `model` is `model_required`. The reply adds `"provider"` when one was named.
+
 The service sends one Claude call at a time. An identical message, including the same images and model, reuses that reply for 10 minutes. When the slot is full, or Claude answers 429, the response is HTTP 503 `busy` with `Retry-After: 5`. Callers wait and try once. They do not open another request while one is in flight.
 
 `CLIPROXY_CLAUDE_API_KEY` is the Anthropic API key CLIProxy uses for Claude. When it is set, Claude OAuth files are not written. Many desktops share this one key, so the single-call gate stays in front of it.
@@ -50,6 +58,7 @@ ai = RequestsAI(
 )
 text = ai.message("Hello, are you there?")
 text = ai.message("Hello, are you there?", model="claude-opus-5-5")
+text = ai.message("Hello, are you there?", provider="deepseek")
 ```
 
 From JavaScript, `js/requestFeature.mjs`:

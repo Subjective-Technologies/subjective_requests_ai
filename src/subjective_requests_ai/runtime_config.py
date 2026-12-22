@@ -6,23 +6,53 @@ import os
 from pathlib import Path
 
 
-def render_cliproxy_config(*, api_key: str, auth_dir: str, port: int = 8317, claude_api_key: str = "") -> str:
+DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
+DEFAULT_DEEPSEEK_MODELS = ("deepseek-flash", "deepseek-v4-pro")
+
+
+def render_cliproxy_config(
+    *,
+    api_key: str,
+    auth_dir: str,
+    port: int = 8317,
+    claude_api_key: str = "",
+    deepseek_api_key: str = "",
+    deepseek_models: tuple[str, ...] = DEFAULT_DEEPSEEK_MODELS,
+) -> str:
+    """CLIProxy config. Each API-key connection has a prefix equal to its provider name,
+
+    so "deepseek/deepseek-flash" reaches only the deepseek connection. Unprefixed names
+    still reach any connection that serves the model.
+    """
     if not api_key or any(char in api_key for char in "\n\r"):
         raise ValueError("CLIPROXY_API_KEY is required")
     quoted_key = json.dumps(api_key)
     quoted_dir = json.dumps(auth_dir)
-    claude = ""
-    provider_key = claude_api_key.strip()
-    if provider_key:
-        if any(char in provider_key for char in "\n\r"):
-            raise ValueError("CLIPROXY_CLAUDE_API_KEY is invalid")
-        claude = (
-            "api-keys:\n"
+    providers = ""
+    claude_key = _provider_key(claude_api_key, "CLIPROXY_CLAUDE_API_KEY")
+    if claude_key:
+        providers += (
             "  claude:\n"
             "    - name: claude-api\n"
+            "      prefix: \"claude\"\n"
             "      keys:\n"
-            f"        - api-key: {json.dumps(provider_key)}\n"
+            f"        - api-key: {json.dumps(claude_key)}\n"
         )
+    deepseek_key = _provider_key(deepseek_api_key, "CLIPROXY_DEEPSEEK_API_KEY")
+    if deepseek_key:
+        names = tuple(model.strip() for model in deepseek_models if model.strip()) or DEFAULT_DEEPSEEK_MODELS
+        models = "".join(f"        - name: {json.dumps(model)}\n" for model in names)
+        providers += (
+            "  openai-compatibility:\n"
+            "    - name: \"deepseek\"\n"
+            "      prefix: \"deepseek\"\n"
+            f"      base-url: {json.dumps(DEEPSEEK_BASE_URL)}\n"
+            "      keys:\n"
+            f"        - api-key: {json.dumps(deepseek_key)}\n"
+            "      models:\n"
+            f"{models}"
+        )
+    upstreams = "api-keys:\n" + providers if providers else ""
     return (
         "config-version: 8\n"
         "server:\n"
@@ -37,10 +67,17 @@ def render_cliproxy_config(*, api_key: str, auth_dir: str, port: int = 8317, cla
         "access:\n"
         "  api-keys:\n"
         f"    - {quoted_key}\n"
-        f"{claude}"
+        f"{upstreams}"
         "oauth:\n"
         f"  auth-dir: {quoted_dir}\n"
     )
+
+
+def _provider_key(value: str, name: str) -> str:
+    key = (value or "").strip()
+    if any(char in key for char in "\n\r"):
+        raise ValueError(f"{name} is invalid")
+    return key
 
 
 def write_auth_files() -> None:
@@ -87,6 +124,12 @@ def write_cliproxy_config(path: Path) -> None:
         api_key=key,
         auth_dir=auth_dir,
         claude_api_key=os.environ.get("CLIPROXY_CLAUDE_API_KEY", ""),
+        deepseek_api_key=os.environ.get("CLIPROXY_DEEPSEEK_API_KEY", ""),
+        deepseek_models=tuple(
+            name.strip()
+            for name in os.environ.get("CLIPROXY_DEEPSEEK_MODELS", ",".join(DEFAULT_DEEPSEEK_MODELS)).split(",")
+            if name.strip()
+        ),
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
