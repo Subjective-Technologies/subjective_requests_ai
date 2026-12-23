@@ -65,7 +65,19 @@ def test_http_feature_requires_the_caller(monkeypatch, feature):
     client = TestClient(app_module.app)
     response = client.post("/v1/features/rewrite_note", json={"input": {"text": "hello"}})
     assert response.status_code == 200
-    assert response.json() == {"feature": "rewrite_note", "model": "claude-sonnet-5", "output": "done"}
+    assert response.json() == {"feature": "rewrite_note", "model": "claude-sonnet-5", "output": "done",
+                               "cached": False, "usage": None}
+
+
+def test_http_feature_reports_token_usage_and_cache_hits(monkeypatch, feature):
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    usage = {"input_tokens": 1200, "output_tokens": 300, "reasoning_tokens": 0, "cached_tokens": 0}
+    monkeypatch.setattr(app_module, "complete", lambda feature, text: ("done", feature.model, usage))
+    client = TestClient(app_module.app)
+    first = client.post("/v1/features/rewrite_note", json={"input": {"text": "same"}}).json()
+    again = client.post("/v1/features/rewrite_note", json={"input": {"text": "same"}}).json()
+    assert first["cached"] is False and first["usage"] == usage
+    assert again["cached"] is True and again["usage"] is None
 
 
 def test_company_rejection(monkeypatch):

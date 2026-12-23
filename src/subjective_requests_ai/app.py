@@ -177,9 +177,15 @@ def run_feature(feature_id: str, body: FeatureBody, request: Request):
         if clue:
             identity.update(account=[caller.company, caller.user_id], model=feature.model,
                             prompt=request_key(feature.system))
-        output, model, *_usage = gate.execute(
+        called = []
+
+        def call_model():
+            called.append(True)
+            return complete(feature, user_text)
+
+        output, model, *extra = gate.execute(
             request_key(json.dumps(identity, separators=(",", ":"))),
-            lambda: complete(feature, user_text),
+            call_model,
             cacheable=clue_v2_1.cacheable if clue else None,
         )
     except AuthError as exc:
@@ -189,7 +195,10 @@ def run_feature(feature_id: str, body: FeatureBody, request: Request):
         return JSONResponse(status_code=status, content={"error": exc.code})
     except (ProxyError, GateBusy) as exc:
         return _upstream_error(exc)
-    return {"feature": feature_id, "model": model, "output": output}
+    # Same accounting as /message: a cached reply cost no tokens; usage is what CLIProxy reported.
+    cached = not called
+    usage = None if cached or not extra else extra[0]
+    return {"feature": feature_id, "model": model, "output": output, "cached": cached, "usage": usage}
 
 
 def _upstream_error(exc: BaseException) -> JSONResponse:
