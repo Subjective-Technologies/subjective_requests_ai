@@ -41,7 +41,7 @@ Without it the server default is used. When `SUBJECTIVE_REQUESTS_AI_MODELS` is s
 
 The service sends `<provider>/<model>` to CLIProxy, which uses only the connection with that prefix. Without `model` the provider default is used (`claude-sonnet-5`, `deepseek-flash`; override with `SUBJECTIVE_REQUESTS_AI_PROVIDER_MODELS="claude=...,deepseek=..."`). A provider CLIProxy does not offer is HTTP 400 `unknown_provider`; a model that provider does not offer is `unknown_model`; a provider without a default and no `model` is `model_required`. The reply adds `"provider"` when one was named: the provider that answered, which the AI credit meter prices the call by.
 
-Only Claude reads images. A `/message` call with `images` goes to Claude (`claude`, its default model) whatever `provider` or `model` it names, unless it already names Claude; the reply then says `"provider": "claude"`.
+A `/message` call with `images` goes to `deepseek/deepseek-flash`, which reads images (`deepseek-v4-pro` does not), whatever `provider` or `model` it names, unless it names Claude (`"provider": "claude"`, or a `claude-*` model without a provider), which also reads images at ten times the credits. The reply then says `"provider": "deepseek"`. `SUBJECTIVE_REQUESTS_AI_IMAGE_MODEL` (`<provider>/<model>`) changes the image model. Calls with images may answer up to 4,096 output tokens (1,024 for text).
 
 Every `/message` reply also has `cached` and `usage`:
 

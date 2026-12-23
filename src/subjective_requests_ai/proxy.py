@@ -13,6 +13,9 @@ from .features import Feature
 DEFAULT_PROXY_URL = "http://127.0.0.1:8317/v1"
 DEFAULT_MESSAGE_MODEL = "claude-sonnet-5"
 DEFAULT_MAX_TOKENS = 1024
+# Image calls (Solve Problem) need room: a 1,024-token answer was cut off, and
+# DeepSeek counts its reasoning as output.
+IMAGE_MAX_TOKENS = 4096
 PROXY_TIMEOUT_SECONDS = 120
 RATE_LIMIT_PAUSE_SECONDS = 2
 MODELS_TTL_SECONDS = 300
@@ -172,7 +175,7 @@ def complete_message(
     return _complete(
         model=model or message_model(),
         messages=[{"role": "user", "content": content}],
-        max_tokens=DEFAULT_MAX_TOKENS,
+        max_tokens=IMAGE_MAX_TOKENS if images else DEFAULT_MAX_TOKENS,
         client=client,
     )
 

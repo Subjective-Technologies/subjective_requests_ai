@@ -126,18 +126,28 @@ def _image_magic(media_type: str, decoded: bytes) -> bool:
     return False
 
 
-# Only Claude reads images here: DeepSeek's chat models cannot. A /message call
-# with images goes to Claude whatever provider or model the caller chose.
-IMAGE_PROVIDER = "claude"
+# A /message call with images goes to the image model, DeepSeek's deepseek-flash
+# (it reads images; deepseek-v4-pro does not), unless the caller chose Claude, which
+# also reads images but costs ten times as many credits.
+DEFAULT_IMAGE_MODEL = "deepseek/deepseek-flash"
 
 
-def reads_images(provider: str | None, model: str | None) -> bool:
-    """Whether the caller's choice can read images (no choice means the server default, Claude)."""
-    chosen = (provider or "").strip().lower()
-    if chosen:
-        return chosen == IMAGE_PROVIDER
-    name = (model or "").strip().lower()
-    return not name or name.startswith("claude")
+def image_model() -> tuple[str, str]:
+    """(provider, model) for image calls. SUBJECTIVE_REQUESTS_AI_IMAGE_MODEL is "<provider>/<model>"."""
+    name = os.environ.get("SUBJECTIVE_REQUESTS_AI_IMAGE_MODEL", "").strip() or DEFAULT_IMAGE_MODEL
+    provider, _, model = name.partition("/")
+    if not provider or not model:
+        provider, _, model = DEFAULT_IMAGE_MODEL.partition("/")
+    return provider, model
+
+
+def image_route(provider: str | None, model: str | None) -> tuple[str | None, str | None]:
+    """The (provider, model) that answers a call with images."""
+    if (provider or "").strip().lower() == "claude":
+        return provider, model
+    if not (provider or "").strip() and (model or "").strip().lower().startswith("claude"):
+        return provider, model
+    return image_model()
 
 
 @app.post("/message")
@@ -152,8 +162,8 @@ def send_message(body: MessageBody, request: Request):
             raise FeatureError("input_too_large")
         provider = (body.provider or "").strip() or None
         requested = body.model
-        if images and not reads_images(provider, requested):
-            provider, requested = IMAGE_PROVIDER, None
+        if images:
+            provider, requested = image_route(provider, requested)
         chosen = resolve_message_model(requested, provider)
         called = []
 

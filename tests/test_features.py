@@ -247,6 +247,7 @@ def test_message_sends_images(monkeypatch):
 
 def test_http_message_accepts_images(monkeypatch):
     monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    monkeypatch.setattr(app_module, "resolve_message_model", lambda model, provider: f"{provider}/{model}")
     seen = {}
 
     def fake(text, images=None, model=None):
@@ -702,41 +703,51 @@ def test_healthz_says_where_cliproxy_settings_live(monkeypatch):
     assert TestClient(app_module.app).get("/healthz").json() == {"ok": True, "cliproxy_settings": "object"}
 
 
-def test_images_go_to_claude_whatever_provider_was_chosen(monkeypatch):
+
+def test_images_go_to_deepseek_flash_unless_claude_was_chosen(monkeypatch):
     monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    monkeypatch.delenv("SUBJECTIVE_REQUESTS_AI_IMAGE_MODEL", raising=False)
     chosen = []
     monkeypatch.setattr(app_module, "resolve_message_model",
-                        lambda model, provider: chosen.append((model, provider)) or f"{provider}/{model or 'claude-sonnet-5'}")
-    monkeypatch.setattr(app_module, "complete_message", lambda text, images=None, model=None: ("solved", "claude-sonnet-5"))
+                        lambda model, provider: chosen.append((model, provider)) or f"{provider}/{model}")
+    monkeypatch.setattr(app_module, "complete_message", lambda text, images=None, model=None: ("42", model))
     client = TestClient(app_module.app)
     image = [{"media_type": "image/png", "data": PNG}]
-    response = client.post("/message", json={"message": "Solve this", "images": image, "provider": "deepseek"})
-    assert response.status_code == 200
-    # The reply names the provider that answered, so the call is priced as Claude.
-    assert response.json()["provider"] == "claude"
-    response = client.post("/message", json={"message": "Solve this too", "images": image,
-                                              "provider": "deepseek", "model": "deepseek-v4-pro"})
-    assert response.json()["provider"] == "claude"
-    assert chosen == [(None, "claude"), (None, "claude")]
+    for i, choice in enumerate([{}, {"provider": "deepseek"}, {"provider": "deepseek", "model": "deepseek-v4-pro"},
+                                {"model": "deepseek-flash"}]):
+        response = client.post("/message", json={"message": f"Solve {i}", "images": image, **choice})
+        assert response.status_code == 200
+        # The reply names the provider that answered, so the call is priced as DeepSeek.
+        assert response.json()["provider"] == "deepseek"
+    assert chosen == [("deepseek-flash", "deepseek")] * 4
 
 
-def test_text_keeps_the_chosen_provider_and_claude_keeps_its_model(monkeypatch):
+def test_images_stay_on_claude_when_claude_was_chosen(monkeypatch):
     monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
     chosen = []
     monkeypatch.setattr(app_module, "resolve_message_model",
                         lambda model, provider: chosen.append((model, provider)) or "x")
     monkeypatch.setattr(app_module, "complete_message", lambda text, images=None, model=None: ("ok", "m"))
     client = TestClient(app_module.app)
-    assert client.post("/message", json={"message": "text only", "provider": "deepseek"}).json()["provider"] == "deepseek"
     image = [{"media_type": "image/png", "data": PNG}]
-    client.post("/message", json={"message": "claude image", "images": image, "provider": "claude", "model": "claude-opus-5"})
-    client.post("/message", json={"message": "default image", "images": image})
-    assert chosen == [(None, "deepseek"), ("claude-opus-5", "claude"), (None, None)]
+    assert client.post("/message", json={"message": "a", "images": image, "provider": "claude"}).json()["provider"] == "claude"
+    client.post("/message", json={"message": "b", "images": image, "model": "claude-sonnet-5"})
+    # Text keeps the chosen provider.
+    assert client.post("/message", json={"message": "c", "provider": "claude"}).json()["provider"] == "claude"
+    client.post("/message", json={"message": "d"})
+    assert chosen == [(None, "claude"), ("claude-sonnet-5", None), (None, "claude"), (None, None)]
 
 
-def test_reads_images():
-    assert app_module.reads_images(None, None)
-    assert app_module.reads_images("claude", "claude-opus-5")
-    assert app_module.reads_images(None, "claude-sonnet-5")
-    assert not app_module.reads_images("deepseek", None)
-    assert not app_module.reads_images(None, "deepseek-flash")
+def test_image_model_can_be_configured(monkeypatch):
+    monkeypatch.setenv("SUBJECTIVE_REQUESTS_AI_IMAGE_MODEL", "claude/claude-sonnet-5")
+    assert app_module.image_route("deepseek", None) == ("claude", "claude-sonnet-5")
+    monkeypatch.setenv("SUBJECTIVE_REQUESTS_AI_IMAGE_MODEL", "nonsense")
+    assert app_module.image_route(None, None) == ("deepseek", "deepseek-flash")
+
+
+def test_image_calls_get_a_bigger_answer_limit(monkeypatch):
+    seen = []
+    monkeypatch.setattr(proxy_module, "_complete", lambda model, messages, max_tokens, client: seen.append(max_tokens) or ("", model, None))
+    proxy_module.complete_message("hi", model="m")
+    proxy_module.complete_message("solve", ["data:image/png;base64,AA=="], model="m")
+    assert seen == [proxy_module.DEFAULT_MAX_TOKENS, proxy_module.IMAGE_MAX_TOKENS]
