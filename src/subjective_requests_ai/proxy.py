@@ -11,7 +11,10 @@ import httpx
 from .features import Feature
 
 DEFAULT_PROXY_URL = "http://127.0.0.1:8317/v1"
-DEFAULT_MESSAGE_MODEL = "claude-sonnet-5"
+# The model for /message calls that name no provider or model, and for the speech
+# feature. deepseek-flash reads images and costs a tenth of Claude's credits.
+# SUBJECTIVE_REQUESTS_AI_MODEL overrides it.
+DEFAULT_MESSAGE_MODEL = "deepseek/deepseek-flash"
 DEFAULT_MAX_TOKENS = 1024
 # Image calls (Solve Problem) need room: a 1,024-token answer was cut off, and
 # DeepSeek counts its reasoning as output.

@@ -323,7 +323,7 @@ def test_message_without_a_model_uses_the_server_default(monkeypatch, no_model_c
     client = TestClient(app_module.app)
     response = client.post("/message", json={"message": "hello from the default"})
     assert response.status_code == 200
-    assert seen["model"] == "claude-sonnet-5"
+    assert seen["model"] == "deepseek/deepseek-flash"
 
 
 def test_message_rejects_a_model_outside_the_allow_list(monkeypatch, no_model_cache):

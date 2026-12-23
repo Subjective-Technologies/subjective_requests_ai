@@ -1,6 +1,6 @@
 # subjective_requests_ai
 
-Applications send one message. This service checks the caller, then asks CLIProxy. The application never holds the CLIProxy key. The default model is `SUBJECTIVE_REQUESTS_AI_MODEL` (default `claude-sonnet-5`); a `/message` call may name another one.
+Applications send one message. This service checks the caller, then asks CLIProxy. The application never holds the CLIProxy key. The default model is `SUBJECTIVE_REQUESTS_AI_MODEL` (default `deepseek/deepseek-flash`, which reads images at a tenth of Claude's credits; it also answers the speech feature); a `/message` call may name another one.
 
 ```http
 POST /message
