@@ -700,3 +700,43 @@ def test_healthz_says_where_cliproxy_settings_live(monkeypatch):
     assert TestClient(app_module.app).get("/healthz").json() == {"ok": True, "cliproxy_settings": "local"}
     monkeypatch.setenv("OBJECTSTORE_ENDPOINT", "https://example.r2.cloudflarestorage.com")
     assert TestClient(app_module.app).get("/healthz").json() == {"ok": True, "cliproxy_settings": "object"}
+
+
+def test_images_go_to_claude_whatever_provider_was_chosen(monkeypatch):
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    chosen = []
+    monkeypatch.setattr(app_module, "resolve_message_model",
+                        lambda model, provider: chosen.append((model, provider)) or f"{provider}/{model or 'claude-sonnet-5'}")
+    monkeypatch.setattr(app_module, "complete_message", lambda text, images=None, model=None: ("solved", "claude-sonnet-5"))
+    client = TestClient(app_module.app)
+    image = [{"media_type": "image/png", "data": PNG}]
+    response = client.post("/message", json={"message": "Solve this", "images": image, "provider": "deepseek"})
+    assert response.status_code == 200
+    # The reply names the provider that answered, so the call is priced as Claude.
+    assert response.json()["provider"] == "claude"
+    response = client.post("/message", json={"message": "Solve this too", "images": image,
+                                              "provider": "deepseek", "model": "deepseek-v4-pro"})
+    assert response.json()["provider"] == "claude"
+    assert chosen == [(None, "claude"), (None, "claude")]
+
+
+def test_text_keeps_the_chosen_provider_and_claude_keeps_its_model(monkeypatch):
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    chosen = []
+    monkeypatch.setattr(app_module, "resolve_message_model",
+                        lambda model, provider: chosen.append((model, provider)) or "x")
+    monkeypatch.setattr(app_module, "complete_message", lambda text, images=None, model=None: ("ok", "m"))
+    client = TestClient(app_module.app)
+    assert client.post("/message", json={"message": "text only", "provider": "deepseek"}).json()["provider"] == "deepseek"
+    image = [{"media_type": "image/png", "data": PNG}]
+    client.post("/message", json={"message": "claude image", "images": image, "provider": "claude", "model": "claude-opus-5"})
+    client.post("/message", json={"message": "default image", "images": image})
+    assert chosen == [(None, "deepseek"), ("claude-opus-5", "claude"), (None, None)]
+
+
+def test_reads_images():
+    assert app_module.reads_images(None, None)
+    assert app_module.reads_images("claude", "claude-opus-5")
+    assert app_module.reads_images(None, "claude-sonnet-5")
+    assert not app_module.reads_images("deepseek", None)
+    assert not app_module.reads_images(None, "deepseek-flash")

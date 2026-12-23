@@ -126,6 +126,20 @@ def _image_magic(media_type: str, decoded: bytes) -> bool:
     return False
 
 
+# Only Claude reads images here: DeepSeek's chat models cannot. A /message call
+# with images goes to Claude whatever provider or model the caller chose.
+IMAGE_PROVIDER = "claude"
+
+
+def reads_images(provider: str | None, model: str | None) -> bool:
+    """Whether the caller's choice can read images (no choice means the server default, Claude)."""
+    chosen = (provider or "").strip().lower()
+    if chosen:
+        return chosen == IMAGE_PROVIDER
+    name = (model or "").strip().lower()
+    return not name or name.startswith("claude")
+
+
 @app.post("/message")
 def send_message(body: MessageBody, request: Request):
     try:
@@ -136,7 +150,11 @@ def send_message(body: MessageBody, request: Request):
             raise FeatureError("bad_input")
         if text and len(text.encode("utf-8")) > MAX_INPUT_BYTES:
             raise FeatureError("input_too_large")
-        chosen = resolve_message_model(body.model, body.provider)
+        provider = (body.provider or "").strip() or None
+        requested = body.model
+        if images and not reads_images(provider, requested):
+            provider, requested = IMAGE_PROVIDER, None
+        chosen = resolve_message_model(requested, provider)
         called = []
 
         def call_claude():
@@ -159,8 +177,9 @@ def send_message(body: MessageBody, request: Request):
     cached = not called
     usage = None if cached or not extra else extra[0]
     reply: dict = {"model": model, "output": output, "cached": cached, "usage": usage}
-    if body.provider and body.provider.strip():
-        reply = {"provider": body.provider.strip(), **reply}
+    # The provider that answered: the meter prices the call by it.
+    if provider:
+        reply = {"provider": provider, **reply}
     return reply
 
 
