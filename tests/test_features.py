@@ -140,6 +140,21 @@ def test_proxy_failure_does_not_return_upstream_body(monkeypatch, feature):
         complete(FEATURES["rewrite_note"], "{}", client=httpx.Client(transport=httpx.MockTransport(handler)))
 
 
+@pytest.mark.parametrize("finish,code", [("length", "answer_too_long"), ("stop", "proxy_rejected")])
+def test_an_empty_answer_says_whether_it_ran_out_of_tokens(monkeypatch, caplog, finish, code):
+    monkeypatch.setenv("CLIPROXY_API_KEY", "server-side-key")
+    reply = {
+        "choices": [{"finish_reason": finish, "message": {"content": ""}}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 4096},
+    }
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json=reply)))
+    with pytest.raises(ProxyError) as caught:
+        proxy_module.complete_message("private question", ["data:image/png;base64,AA=="], model="m", client=client)
+    assert caught.value.code == code
+    assert f"finish_reason={finish}" in caplog.text
+    assert "private question" not in caplog.text
+
+
 def test_management_panel_is_enabled_in_the_generated_config():
     text = render_cliproxy_config(api_key="server-key", auth_dir="/var/lib/subjective_requests_ai/auths")
     assert "disable-control-panel: false" in text
@@ -215,7 +230,7 @@ PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAh
 
 def test_http_message(monkeypatch):
     monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
-    monkeypatch.setattr(app_module, "complete_message", lambda text, images=None, model=None: ("Yes, I'm here.", "claude-sonnet-5"))
+    monkeypatch.setattr(proxy_module, "complete_message", lambda text, images=None, model=None, timeout=None: ("Yes, I'm here.", "claude-sonnet-5"))
     client = TestClient(app_module.app)
     response = client.post("/message", json={"message": "Hello, are you there?"})
     assert response.status_code == 200
@@ -250,12 +265,12 @@ def test_http_message_accepts_images(monkeypatch):
     monkeypatch.setattr(app_module, "resolve_message_model", lambda model, provider: f"{provider}/{model}")
     seen = {}
 
-    def fake(text, images=None, model=None):
+    def fake(text, images=None, model=None, timeout=None):
         seen["text"] = text
         seen["images"] = images
         return "a red pixel", "claude-sonnet-5"
 
-    monkeypatch.setattr(app_module, "complete_message", fake)
+    monkeypatch.setattr(proxy_module, "complete_message", fake)
     client = TestClient(app_module.app)
     response = client.post("/message", json={
         "message": "What is this?",
@@ -298,11 +313,11 @@ def test_message_uses_a_caller_chosen_model_from_the_allow_list(monkeypatch, no_
     monkeypatch.setenv("SUBJECTIVE_REQUESTS_AI_MODELS", "claude-opus-5-5, claude-haiku-5-5")
     seen = {}
 
-    def fake(text, images=None, model=None):
+    def fake(text, images=None, model=None, timeout=None):
         seen["model"] = model
         return "hi", model
 
-    monkeypatch.setattr(app_module, "complete_message", fake)
+    monkeypatch.setattr(proxy_module, "complete_message", fake)
     client = TestClient(app_module.app)
     response = client.post("/message", json={"message": "hello from opus", "model": "claude-opus-5-5"})
     assert response.status_code == 200
@@ -315,11 +330,11 @@ def test_message_without_a_model_uses_the_server_default(monkeypatch, no_model_c
     monkeypatch.delenv("SUBJECTIVE_REQUESTS_AI_MODEL", raising=False)
     seen = {}
 
-    def fake(text, images=None, model=None):
+    def fake(text, images=None, model=None, timeout=None):
         seen["model"] = model
         return "hi", model
 
-    monkeypatch.setattr(app_module, "complete_message", fake)
+    monkeypatch.setattr(proxy_module, "complete_message", fake)
     client = TestClient(app_module.app)
     response = client.post("/message", json={"message": "hello from the default"})
     assert response.status_code == 200
@@ -329,7 +344,7 @@ def test_message_without_a_model_uses_the_server_default(monkeypatch, no_model_c
 def test_message_rejects_a_model_outside_the_allow_list(monkeypatch, no_model_cache):
     monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
     monkeypatch.setenv("SUBJECTIVE_REQUESTS_AI_MODELS", "claude-haiku-5-5")
-    monkeypatch.setattr(app_module, "complete_message", lambda *a, **k: pytest.fail("must not call Claude"))
+    monkeypatch.setattr(proxy_module, "complete_message", lambda *a, **k: pytest.fail("must not call Claude"))
     client = TestClient(app_module.app)
     response = client.post("/message", json={"message": "hello", "model": "claude-opus-5-5"})
     assert response.status_code == 400
@@ -358,7 +373,7 @@ def test_allowed_models_come_from_cliproxy_when_no_list_is_set(monkeypatch, no_m
 def test_message_cache_keeps_models_apart(monkeypatch, no_model_cache):
     monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
     monkeypatch.setenv("SUBJECTIVE_REQUESTS_AI_MODELS", "claude-opus-5-5,claude-haiku-5-5")
-    monkeypatch.setattr(app_module, "complete_message", lambda text, images=None, model=None: (f"from {model}", model))
+    monkeypatch.setattr(proxy_module, "complete_message", lambda text, images=None, model=None, timeout=None: (f"from {model}", model))
     client = TestClient(app_module.app)
     first = client.post("/message", json={"message": "same words, two models", "model": "claude-opus-5-5"})
     second = client.post("/message", json={"message": "same words, two models", "model": "claude-haiku-5-5"})
@@ -482,10 +497,10 @@ def test_rate_limit_is_retried_once(monkeypatch):
 def test_http_message_hides_a_claude_rate_limit(monkeypatch):
     monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
 
-    def fail(text, images=None, model=None):
+    def fail(text, images=None, model=None, timeout=None):
         raise ProxyError("rate_limited")
 
-    monkeypatch.setattr(app_module, "complete_message", fail)
+    monkeypatch.setattr(proxy_module, "complete_message", fail)
     client = TestClient(app_module.app)
     response = client.post("/message", json={"message": "a rate limited prompt"})
     assert response.status_code == 503
@@ -601,11 +616,11 @@ def test_http_message_with_a_provider(monkeypatch, no_model_cache):
     monkeypatch.setattr(app_module, "resolve_message_model", lambda model, provider: f"{provider}/{model or 'deepseek-flash'}")
     seen = {}
 
-    def fake(text, images=None, model=None):
+    def fake(text, images=None, model=None, timeout=None):
         seen["model"] = model
         return "hello", "deepseek-flash"
 
-    monkeypatch.setattr(app_module, "complete_message", fake)
+    monkeypatch.setattr(proxy_module, "complete_message", fake)
     client = TestClient(app_module.app)
     response = client.post("/message", json={"message": "hello via deepseek", "provider": "deepseek"})
     assert response.status_code == 200
@@ -683,11 +698,11 @@ def test_http_message_reports_usage_and_a_repeat_costs_nothing(monkeypatch):
     usage = {"input_tokens": 36, "output_tokens": 10, "reasoning_tokens": 8, "cached_tokens": 0}
     calls = {"n": 0}
 
-    def fake(text, images=None, model=None):
+    def fake(text, images=None, model=None, timeout=None):
         calls["n"] += 1
         return "4", "claude-sonnet-5", usage
 
-    monkeypatch.setattr(app_module, "complete_message", fake)
+    monkeypatch.setattr(proxy_module, "complete_message", fake)
     client = TestClient(app_module.app)
     first = client.post("/message", json={"message": "token usage repeat check"})
     second = client.post("/message", json={"message": "token usage repeat check"})
@@ -710,7 +725,7 @@ def test_images_go_to_deepseek_flash_unless_claude_was_chosen(monkeypatch):
     chosen = []
     monkeypatch.setattr(app_module, "resolve_message_model",
                         lambda model, provider: chosen.append((model, provider)) or f"{provider}/{model}")
-    monkeypatch.setattr(app_module, "complete_message", lambda text, images=None, model=None: ("42", model))
+    monkeypatch.setattr(proxy_module, "complete_message", lambda text, images=None, model=None, timeout=None: ("42", model))
     client = TestClient(app_module.app)
     image = [{"media_type": "image/png", "data": PNG}]
     for i, choice in enumerate([{}, {"provider": "deepseek"}, {"provider": "deepseek", "model": "deepseek-v4-pro"},
@@ -727,7 +742,7 @@ def test_images_stay_on_claude_when_claude_was_chosen(monkeypatch):
     chosen = []
     monkeypatch.setattr(app_module, "resolve_message_model",
                         lambda model, provider: chosen.append((model, provider)) or "x")
-    monkeypatch.setattr(app_module, "complete_message", lambda text, images=None, model=None: ("ok", "m"))
+    monkeypatch.setattr(proxy_module, "complete_message", lambda text, images=None, model=None, timeout=None: ("ok", "m"))
     client = TestClient(app_module.app)
     image = [{"media_type": "image/png", "data": PNG}]
     assert client.post("/message", json={"message": "a", "images": image, "provider": "claude"}).json()["provider"] == "claude"
@@ -747,7 +762,66 @@ def test_image_model_can_be_configured(monkeypatch):
 
 def test_image_calls_get_a_bigger_answer_limit(monkeypatch):
     seen = []
-    monkeypatch.setattr(proxy_module, "_complete", lambda model, messages, max_tokens, client: seen.append(max_tokens) or ("", model, None))
+    monkeypatch.setattr(proxy_module, "_complete", lambda model, messages, max_tokens, client, timeout: seen.append(max_tokens) or ("", model, None))
     proxy_module.complete_message("hi", model="m")
     proxy_module.complete_message("solve", ["data:image/png;base64,AA=="], model="m")
     assert seen == [proxy_module.DEFAULT_MAX_TOKENS, proxy_module.IMAGE_MAX_TOKENS]
+
+
+def _fallback_client(monkeypatch, answers):
+    """A /message client where answers[model] is the reply, or the ProxyError code to raise."""
+    asked = []
+
+    def fake(text, images=None, model=None, timeout=None):
+        asked.append(model)
+        answer = answers[model]
+        if isinstance(answer, str):
+            raise ProxyError(answer)
+        return answer
+
+    monkeypatch.delenv("SUBJECTIVE_REQUESTS_AI_FALLBACK_MODEL", raising=False)
+    monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
+    monkeypatch.setattr(app_module, "gate", type(app_module.gate)())
+    monkeypatch.setattr(proxy_module, "_proxy_models",
+                        lambda client=None: frozenset({"deepseek/deepseek-flash", "claude/claude-sonnet-5"}))
+    monkeypatch.setattr(proxy_module, "complete_message", fake)
+    return TestClient(app_module.app), asked
+
+
+SOLVE = {"message": "Solve", "images": [{"media_type": "image/png", "data": PNG}], "provider": "deepseek"}
+
+
+@pytest.mark.parametrize("code", ["answer_too_long", "proxy_rejected", "rate_limited", "proxy_unreachable"])
+def test_claude_answers_when_deepseek_fails(monkeypatch, code):
+    usage = {"input_tokens": 5, "output_tokens": 2, "reasoning_tokens": 0, "cached_tokens": 0}
+    client, asked = _fallback_client(monkeypatch, {
+        "deepseek/deepseek-flash": code, "claude/claude-sonnet-5": ("42", "claude-sonnet-5", usage)})
+    first = client.post("/message", json=SOLVE)
+    assert first.status_code == 200
+    # Named and priced as Claude, also when it comes from the cache.
+    assert first.json() == {"provider": "claude", "model": "claude-sonnet-5", "output": "42", "cached": False, "usage": usage}
+    again = client.post("/message", json=SOLVE).json()
+    assert again["provider"] == "claude" and again["cached"] is True
+    assert asked == ["deepseek/deepseek-flash", "claude/claude-sonnet-5"]
+
+
+def test_the_first_error_is_reported_when_both_fail(monkeypatch):
+    client, asked = _fallback_client(monkeypatch, {
+        "deepseek/deepseek-flash": "answer_too_long", "claude/claude-sonnet-5": "proxy_rejected"})
+    response = client.post("/message", json=SOLVE)
+    assert (response.status_code, response.json()) == (502, {"error": "answer_too_long"})
+    assert len(asked) == 2
+
+
+def test_no_fallback_when_it_is_off_or_claude_was_chosen(monkeypatch):
+    client, asked = _fallback_client(monkeypatch, {
+        "deepseek/deepseek-flash": "proxy_rejected", "claude/claude-sonnet-5": "proxy_rejected"})
+    assert client.post("/message", json={"message": "a", "provider": "claude"}).status_code == 502
+    monkeypatch.setenv("SUBJECTIVE_REQUESTS_AI_FALLBACK_MODEL", "off")
+    assert client.post("/message", json=SOLVE).status_code == 502
+    assert asked == ["claude/claude-sonnet-5", "deepseek/deepseek-flash"]
+
+
+def test_both_attempts_fit_in_the_time_virtuaglass_waits():
+    assert sum(proxy_module.IMAGE_ATTEMPT_SECONDS) < 120
+    assert sum(proxy_module.TEXT_ATTEMPT_SECONDS) < 90

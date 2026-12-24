@@ -1,6 +1,7 @@
 """Server-side call to CLIProxy. The client key never leaves this process."""
 from __future__ import annotations
 
+import logging
 import os
 import re
 import time
@@ -10,6 +11,8 @@ import httpx
 
 from .features import Feature
 
+log = logging.getLogger(__name__)
+
 DEFAULT_PROXY_URL = "http://127.0.0.1:8317/v1"
 # The model for /message calls that name no provider or model, and for the speech
 # feature. deepseek-flash reads images and costs a tenth of Claude's credits.
@@ -17,10 +20,18 @@ DEFAULT_PROXY_URL = "http://127.0.0.1:8317/v1"
 DEFAULT_MESSAGE_MODEL = "deepseek/deepseek-flash"
 DEFAULT_MAX_TOKENS = 1024
 # Image calls (Solve Problem) need room: a 1,024-token answer was cut off, and
-# DeepSeek counts its reasoning as output.
-IMAGE_MAX_TOKENS = 4096
+# DeepSeek counts its reasoning as output. When reasoning uses the whole limit the
+# answer comes back empty, and the call goes to FALLBACK_MODEL.
+IMAGE_MAX_TOKENS = 8192
 PROXY_TIMEOUT_SECONDS = 120
 RATE_LIMIT_PAUSE_SECONDS = 2
+# When DeepSeek fails a /message call, this "<provider>/<model>" answers instead.
+# SUBJECTIVE_REQUESTS_AI_FALLBACK_MODEL overrides it; "off" turns the fallback off.
+DEFAULT_FALLBACK_MODEL = "claude/claude-sonnet-5"
+# (first model, fallback) seconds. VirtuaGlass gives up after 120 s with images and
+# 90 s without, so both attempts must fit in that.
+IMAGE_ATTEMPT_SECONDS = (50, 60)
+TEXT_ATTEMPT_SECONDS = (30, 50)
 MODELS_TTL_SECONDS = 300
 MAX_MODEL_NAME = 128
 
@@ -165,6 +176,7 @@ def complete_message(
     *,
     model: str | None = None,
     client: httpx.Client | None = None,
+    timeout: float = PROXY_TIMEOUT_SECONDS,
 ) -> tuple[str, str, dict | None]:
     """One user message. images are data URLs. model defaults to the server's model."""
     content: str | list = user_text
@@ -180,7 +192,40 @@ def complete_message(
         messages=[{"role": "user", "content": content}],
         max_tokens=IMAGE_MAX_TOKENS if images else DEFAULT_MAX_TOKENS,
         client=client,
+        timeout=timeout,
     )
+
+
+def fallback_model() -> tuple[str, str] | None:
+    """(provider, model) that answers when DeepSeek fails, or None when it is off."""
+    name = os.environ.get("SUBJECTIVE_REQUESTS_AI_FALLBACK_MODEL", "").strip() or DEFAULT_FALLBACK_MODEL
+    provider, _, model = name.partition("/")
+    return (provider, model) if provider and model else None
+
+
+def complete_with_fallback(
+    user_text: str, images: list[str] | None, *, model: str
+) -> tuple[str, str, dict | None, str | None]:
+    """complete_message, retried once on the fallback model when a DeepSeek call fails.
+
+    The last item is the fallback provider when it answered, else None: the meter prices
+    the call by the provider that answered. When both fail, the first error is reported.
+    """
+    fallback = fallback_model() if model.startswith("deepseek/") else None
+    if fallback is None:
+        return (*complete_message(user_text, images, model=model), None)
+    first, second = IMAGE_ATTEMPT_SECONDS if images else TEXT_ATTEMPT_SECONDS
+    try:
+        return (*complete_message(user_text, images, model=model, timeout=first), None)
+    except ProxyError as exc:
+        provider, name = fallback
+        log.warning("%s failed (%s); asking %s/%s", model, exc.code, provider, name)
+        try:
+            chosen = resolve_message_model(name, provider)
+            return (*complete_message(user_text, images, model=chosen, timeout=second), provider)
+        except (ProxyError, ModelRejected) as again:
+            log.warning("the fallback failed too (%s)", again.code)
+            raise exc from again
 
 
 def complete(feature: Feature, user_text: str, *, client: httpx.Client | None = None) -> tuple[str, str, dict | None]:
@@ -195,7 +240,9 @@ def complete(feature: Feature, user_text: str, *, client: httpx.Client | None = 
     )
 
 
-def _complete(model: str, messages: list, max_tokens: int, *, client: httpx.Client | None) -> tuple[str, str, dict | None]:
+def _complete(
+    model: str, messages: list, max_tokens: int, *, client: httpx.Client | None, timeout: float = PROXY_TIMEOUT_SECONDS
+) -> tuple[str, str, dict | None]:
     key = proxy_api_key()
     url = proxy_url()
     parts = urlsplit(url)
@@ -205,7 +252,7 @@ def _complete(model: str, messages: list, max_tokens: int, *, client: httpx.Clie
         raise ProxyError("proxy_unconfigured")
     body = {"model": model, "messages": messages, "max_tokens": max_tokens}
     owns_client = client is None
-    client = client or httpx.Client(timeout=PROXY_TIMEOUT_SECONDS, trust_env=False)
+    client = client or httpx.Client(timeout=timeout, trust_env=False)
     try:
         try:
             return _read(_post(client, url, key, body), model)
@@ -231,15 +278,21 @@ def _read(response: httpx.Response, model: str) -> tuple[str, str, dict | None]:
     if response.status_code == 429:
         raise ProxyError("rate_limited")
     if response.status_code != 200:
+        # The status only: an upstream body can hold account details or the prompt.
+        log.warning("upstream refused the call: status=%s model=%s", response.status_code, model)
         raise ProxyError("proxy_rejected")
     try:
         data = response.json()
-        message = data["choices"][0]["message"]["content"]
+        choice = data["choices"][0]
+        message = choice["message"]["content"]
+        finish = choice.get("finish_reason")
         model = str(data.get("model") or model)
-    except (KeyError, IndexError, TypeError, ValueError) as exc:
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+        log.warning("upstream reply is not a chat completion: model=%s", model)
         raise ProxyError("proxy_rejected") from exc
     if not isinstance(message, str) or not message.strip():
-        raise ProxyError("proxy_rejected")
+        log.warning("upstream reply is empty: finish_reason=%s model=%s usage=%s", finish, model, token_usage(data.get("usage")))
+        raise ProxyError("answer_too_long" if finish == "length" else "proxy_rejected")
     return message, model, token_usage(data.get("usage"))
 
 

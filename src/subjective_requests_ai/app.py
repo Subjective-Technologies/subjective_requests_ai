@@ -16,7 +16,7 @@ from . import clue_v2_1
 from .features import validate_clue, MAX_INPUT_BYTES, FeatureError, get_feature, render_input
 from .gate import GateBusy, gate, request_key
 from .management_proxy import MANAGEMENT_ROUTES, forward_management
-from .proxy import ModelRejected, ProxyError, complete, complete_message, resolve_message_model
+from .proxy import ModelRejected, ProxyError, complete, complete_with_fallback, resolve_message_model
 
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
 MAX_IMAGES = 4
@@ -169,7 +169,7 @@ def send_message(body: MessageBody, request: Request):
 
         def call_claude():
             called.append(True)
-            return complete_message(text, images, model=chosen)
+            return complete_with_fallback(text, images, model=chosen)
 
         output, model, *extra = gate.execute(
             request_key(json.dumps({"message": text, "images": images, "model": chosen}, separators=(",", ":"))),
@@ -188,6 +188,8 @@ def send_message(body: MessageBody, request: Request):
     usage = None if cached or not extra else extra[0]
     reply: dict = {"model": model, "output": output, "cached": cached, "usage": usage}
     # The provider that answered: the meter prices the call by it.
+    if len(extra) > 1 and extra[1]:
+        provider = extra[1]
     if provider:
         reply = {"provider": provider, **reply}
     return reply
