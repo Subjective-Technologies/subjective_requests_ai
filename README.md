@@ -1,6 +1,6 @@
 # subjective_requests_ai
 
-Applications send one message. This service checks the caller, then asks CLIProxy. The application never holds the CLIProxy key. The default model is `SUBJECTIVE_REQUESTS_AI_MODEL` (default `deepseek/deepseek-flash`, which reads images at a tenth of Claude's credits; it also answers the speech feature); a `/message` call may name another one.
+Applications send one message. This service checks the caller, then asks CLIProxy. The application never holds the CLIProxy key. The default model is `SUBJECTIVE_REQUESTS_AI_MODEL` (default `claude/claude-haiku-5-5`, which reads images, is the fastest Claude model and costs about a twentieth of Sonnet; it also answers the speech feature); a `/message` call may name another one.
 
 ```http
 POST /message
@@ -41,9 +41,9 @@ Without it the server default is used. When `SUBJECTIVE_REQUESTS_AI_MODELS` is s
 
 The service sends `<provider>/<model>` to CLIProxy, which uses only the connection with that prefix. Without `model` the provider default is used (`claude-sonnet-5`, `deepseek-flash`; override with `SUBJECTIVE_REQUESTS_AI_PROVIDER_MODELS="claude=...,deepseek=..."`). A provider CLIProxy does not offer is HTTP 400 `unknown_provider`; a model that provider does not offer is `unknown_model`; a provider without a default and no `model` is `model_required`. The reply adds `"provider"` when one was named: the provider that answered, which the AI credit meter prices the call by.
 
-A `/message` call with `images` goes to `deepseek/deepseek-flash`, which reads images (`deepseek-v4-pro` does not), whatever `provider` or `model` it names, unless it names Claude (`"provider": "claude"`, or a `claude-*` model without a provider), which also reads images at ten times the credits. The reply then says `"provider": "deepseek"`. `SUBJECTIVE_REQUESTS_AI_IMAGE_MODEL` (`<provider>/<model>`) changes the image model. Calls with images may answer up to 8,192 output tokens (1,024 for text).
+A `/message` call with `images` goes to `claude/claude-haiku-5-5`, whatever `provider` or `model` it names, unless it names Claude (`"provider": "claude"`, or a `claude-*` model without a provider). The reply then says `"provider": "claude"`. `SUBJECTIVE_REQUESTS_AI_IMAGE_MODEL` (`<provider>/<model>`) changes the image model. Calls with images may answer up to 8,192 output tokens (1,024 for text).
 
-When DeepSeek fails a `/message` call (refused, timed out, rate limited, or an empty answer because reasoning used the whole limit), `claude/claude-sonnet-5` answers it once, even if the caller named DeepSeek. The reply then says `"provider": "claude"` and is priced as Claude. `SUBJECTIVE_REQUESTS_AI_FALLBACK_MODEL` (`<provider>/<model>`) changes the fallback model; `off` turns it off. When both fail, the first error is returned; `answer_too_long` means the model used the whole limit without answering.
+When the chosen model fails a `/message` call (refused, timed out, rate limited, or an empty answer because reasoning used the whole limit), `claude/claude-sonnet-5` answers it once, unless Sonnet was the chosen model. The speech feature has no fallback. The reply then says `"provider": "claude"` and is priced as Claude. `SUBJECTIVE_REQUESTS_AI_FALLBACK_MODEL` (`<provider>/<model>`) changes the fallback model; `off` turns it off. When both fail, the first error is returned; `answer_too_long` means the model used the whole limit without answering.
 
 Every `/message` reply also has `cached` and `usage`:
 

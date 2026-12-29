@@ -15,17 +15,19 @@ log = logging.getLogger(__name__)
 
 DEFAULT_PROXY_URL = "http://127.0.0.1:8317/v1"
 # The model for /message calls that name no provider or model, and for the speech
-# feature. deepseek-flash reads images and costs a tenth of Claude's credits.
-# SUBJECTIVE_REQUESTS_AI_MODEL overrides it.
-DEFAULT_MESSAGE_MODEL = "deepseek/deepseek-flash"
+# feature. Claude Haiku reads images, is the fastest Claude model and costs about a
+# twentieth of Sonnet; on VirtuaGlass's prompts it matched deepseek-flash, which it
+# replaced (2026_12_29). SUBJECTIVE_REQUESTS_AI_MODEL overrides it.
+DEFAULT_MESSAGE_MODEL = "claude/claude-haiku-5-5"
 DEFAULT_MAX_TOKENS = 1024
 # Image calls (Solve Problem) need room: a 1,024-token answer was cut off, and
 # DeepSeek counts its reasoning as output. When reasoning uses the whole limit the
-# answer comes back empty, and the call goes to FALLBACK_MODEL.
+# answer comes back empty, and the call goes to the fallback model.
 IMAGE_MAX_TOKENS = 8192
 PROXY_TIMEOUT_SECONDS = 120
 RATE_LIMIT_PAUSE_SECONDS = 2
-# When DeepSeek fails a /message call, this "<provider>/<model>" answers instead.
+# When the chosen model fails a /message call, this "<provider>/<model>" answers instead
+# (unless the chosen model is this one).
 # SUBJECTIVE_REQUESTS_AI_FALLBACK_MODEL overrides it; "off" turns the fallback off.
 DEFAULT_FALLBACK_MODEL = "claude/claude-sonnet-5"
 # (first model, fallback) seconds. VirtuaGlass gives up after 120 s with images and
@@ -197,7 +199,7 @@ def complete_message(
 
 
 def fallback_model() -> tuple[str, str] | None:
-    """(provider, model) that answers when DeepSeek fails, or None when it is off."""
+    """(provider, model) that answers when the chosen model fails, or None when it is off."""
     name = os.environ.get("SUBJECTIVE_REQUESTS_AI_FALLBACK_MODEL", "").strip() or DEFAULT_FALLBACK_MODEL
     provider, _, model = name.partition("/")
     return (provider, model) if provider and model else None
@@ -206,12 +208,14 @@ def fallback_model() -> tuple[str, str] | None:
 def complete_with_fallback(
     user_text: str, images: list[str] | None, *, model: str
 ) -> tuple[str, str, dict | None, str | None]:
-    """complete_message, retried once on the fallback model when a DeepSeek call fails.
+    """complete_message, retried once on the fallback model when the chosen model fails.
 
     The last item is the fallback provider when it answered, else None: the meter prices
     the call by the provider that answered. When both fail, the first error is reported.
     """
-    fallback = fallback_model() if model.startswith("deepseek/") else None
+    fallback = fallback_model()
+    if fallback is not None and model == "/".join(fallback):
+        fallback = None
     if fallback is None:
         return (*complete_message(user_text, images, model=model), None)
     first, second = IMAGE_ATTEMPT_SECONDS if images else TEXT_ATTEMPT_SECONDS

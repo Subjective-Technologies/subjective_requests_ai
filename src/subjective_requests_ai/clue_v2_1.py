@@ -10,7 +10,9 @@ Return exactly NO_IDEA for chatter, mere confirmation, a topic name alone, an al
 
 Otherwise write exactly two plain-text lines in the conversation language. Translate both labels. The question describes the issue. Never address the speaker. No greetings, commentary or Markdown.
 Inferred question: [up to 12 words]
-Possible answer: [one actionable clue or explanation, up to 35 words]"""
+Possible answer: [one actionable clue or explanation, up to 35 words]
+
+Hard limits: the answer line is ONE sentence of at most 30 words, and the question line at most 12 words. Write both labels in the conversation language too (for example Spanish: "Pregunta inferida:" and "Posible respuesta:")."""
 
 
 # Conservative subset for shared gate caching. The overlay validates every delivery,

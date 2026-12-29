@@ -126,10 +126,10 @@ def _image_magic(media_type: str, decoded: bytes) -> bool:
     return False
 
 
-# A /message call with images goes to the image model, DeepSeek's deepseek-flash
-# (it reads images; deepseek-v4-pro does not), unless the caller chose Claude, which
-# also reads images but costs ten times as many credits.
-DEFAULT_IMAGE_MODEL = "deepseek/deepseek-flash"
+# A /message call with images goes to the image model, Claude Haiku (it solved the
+# Solve Problem screenshots as well as Sonnet), unless the caller chose a Claude model.
+# SUBJECTIVE_REQUESTS_AI_IMAGE_MODEL ("<provider>/<model>") overrides it.
+DEFAULT_IMAGE_MODEL = "claude/claude-haiku-5-5"
 
 
 def image_model() -> tuple[str, str]:

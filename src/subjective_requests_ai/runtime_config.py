@@ -8,6 +8,9 @@ from pathlib import Path
 
 DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
 DEFAULT_DEEPSEEK_MODELS = ("deepseek-flash", "deepseek-v4-pro")
+# Claude models the claude connection serves. Listed explicitly because CLIProxy's
+# built-in catalog may not know a model newer than its release (claude-haiku-5-5).
+CLAUDE_MODELS = ("claude-haiku-5-5", "claude-sonnet-5")
 
 
 def render_cliproxy_config(
@@ -35,8 +38,13 @@ def render_cliproxy_config(
             "  claude:\n"
             "    - name: claude-api\n"
             "      prefix: \"claude\"\n"
-            "      keys:\n"
+            "      models:\n"
+            + "".join(f"        - name: {json.dumps(m)}\n          alias: {json.dumps(m)}\n" for m in CLAUDE_MODELS)
+            + "      keys:\n"
             f"        - api-key: {json.dumps(claude_key)}\n"
+            # Never rewrite the system prompt: VirtuaGlass's feature prompt must reach Claude as written.
+            "          cloak:\n"
+            "            mode: \"never\"\n"
         )
     deepseek_key = _provider_key(deepseek_api_key, "CLIPROXY_DEEPSEEK_API_KEY")
     if deepseek_key:

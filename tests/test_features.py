@@ -338,7 +338,7 @@ def test_message_without_a_model_uses_the_server_default(monkeypatch, no_model_c
     client = TestClient(app_module.app)
     response = client.post("/message", json={"message": "hello from the default"})
     assert response.status_code == 200
-    assert seen["model"] == "deepseek/deepseek-flash"
+    assert seen["model"] == "claude/claude-haiku-5-5"
 
 
 def test_message_rejects_a_model_outside_the_allow_list(monkeypatch, no_model_cache):
@@ -512,6 +512,9 @@ def test_claude_api_key_is_written_and_oauth_is_skipped(tmp_path, monkeypatch):
     text = render_cliproxy_config(api_key="server-key", auth_dir=str(tmp_path), claude_api_key="sk-test-claude")
     assert "name: claude-api" in text
     assert 'api-key: "sk-test-claude"' in text
+    # Haiku 5.5 is listed explicitly (CLIProxy's catalog may predate it), and prompts are never rewritten.
+    assert '- name: "claude-haiku-5-5"' in text and '- name: "claude-sonnet-5"' in text
+    assert 'mode: "never"' in text
     monkeypatch.setenv("CLIPROXY_AUTH_DIR", str(tmp_path))
     monkeypatch.setenv("CLIPROXY_CLAUDE_API_KEY", "sk-test-claude")
     monkeypatch.setenv("CLIPROXY_AUTH_NAME_0", "claude.json")
@@ -719,7 +722,7 @@ def test_healthz_says_where_cliproxy_settings_live(monkeypatch):
 
 
 
-def test_images_go_to_deepseek_flash_unless_claude_was_chosen(monkeypatch):
+def test_images_go_to_haiku_unless_claude_was_chosen(monkeypatch):
     monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
     monkeypatch.delenv("SUBJECTIVE_REQUESTS_AI_IMAGE_MODEL", raising=False)
     chosen = []
@@ -732,9 +735,9 @@ def test_images_go_to_deepseek_flash_unless_claude_was_chosen(monkeypatch):
                                 {"model": "deepseek-flash"}]):
         response = client.post("/message", json={"message": f"Solve {i}", "images": image, **choice})
         assert response.status_code == 200
-        # The reply names the provider that answered, so the call is priced as DeepSeek.
-        assert response.json()["provider"] == "deepseek"
-    assert chosen == [("deepseek-flash", "deepseek")] * 4
+        # DeepSeek no longer reads screenshots: the reply names Claude, which answered.
+        assert response.json()["provider"] == "claude"
+    assert chosen == [("claude-haiku-5-5", "claude")] * 4
 
 
 def test_images_stay_on_claude_when_claude_was_chosen(monkeypatch):
@@ -757,7 +760,7 @@ def test_image_model_can_be_configured(monkeypatch):
     monkeypatch.setenv("SUBJECTIVE_REQUESTS_AI_IMAGE_MODEL", "claude/claude-sonnet-5")
     assert app_module.image_route("deepseek", None) == ("claude", "claude-sonnet-5")
     monkeypatch.setenv("SUBJECTIVE_REQUESTS_AI_IMAGE_MODEL", "nonsense")
-    assert app_module.image_route(None, None) == ("deepseek", "deepseek-flash")
+    assert app_module.image_route(None, None) == ("claude", "claude-haiku-5-5")
 
 
 def test_image_calls_get_a_bigger_answer_limit(monkeypatch):
@@ -783,7 +786,7 @@ def _fallback_client(monkeypatch, answers):
     monkeypatch.setattr(app_module, "authenticate", lambda headers: Caller("user-1", "Subjective Technologies"))
     monkeypatch.setattr(app_module, "gate", type(app_module.gate)())
     monkeypatch.setattr(proxy_module, "_proxy_models",
-                        lambda client=None: frozenset({"deepseek/deepseek-flash", "claude/claude-sonnet-5"}))
+                        lambda client=None: frozenset({"deepseek/deepseek-flash", "claude/claude-haiku-5-5", "claude/claude-sonnet-5"}))
     monkeypatch.setattr(proxy_module, "complete_message", fake)
     return TestClient(app_module.app), asked
 
@@ -792,34 +795,45 @@ SOLVE = {"message": "Solve", "images": [{"media_type": "image/png", "data": PNG}
 
 
 @pytest.mark.parametrize("code", ["answer_too_long", "proxy_rejected", "rate_limited", "proxy_unreachable"])
-def test_claude_answers_when_deepseek_fails(monkeypatch, code):
+def test_sonnet_answers_when_the_first_model_fails(monkeypatch, code):
     usage = {"input_tokens": 5, "output_tokens": 2, "reasoning_tokens": 0, "cached_tokens": 0}
     client, asked = _fallback_client(monkeypatch, {
-        "deepseek/deepseek-flash": code, "claude/claude-sonnet-5": ("42", "claude-sonnet-5", usage)})
+        "claude/claude-haiku-5-5": code, "claude/claude-sonnet-5": ("42", "claude-sonnet-5", usage)})
     first = client.post("/message", json=SOLVE)
     assert first.status_code == 200
     # Named and priced as Claude, also when it comes from the cache.
     assert first.json() == {"provider": "claude", "model": "claude-sonnet-5", "output": "42", "cached": False, "usage": usage}
     again = client.post("/message", json=SOLVE).json()
     assert again["provider"] == "claude" and again["cached"] is True
-    assert asked == ["deepseek/deepseek-flash", "claude/claude-sonnet-5"]
+    assert asked == ["claude/claude-haiku-5-5", "claude/claude-sonnet-5"]
 
 
 def test_the_first_error_is_reported_when_both_fail(monkeypatch):
     client, asked = _fallback_client(monkeypatch, {
-        "deepseek/deepseek-flash": "answer_too_long", "claude/claude-sonnet-5": "proxy_rejected"})
+        "claude/claude-haiku-5-5": "answer_too_long", "claude/claude-sonnet-5": "proxy_rejected"})
     response = client.post("/message", json=SOLVE)
     assert (response.status_code, response.json()) == (502, {"error": "answer_too_long"})
     assert len(asked) == 2
 
 
-def test_no_fallback_when_it_is_off_or_claude_was_chosen(monkeypatch):
+def test_no_fallback_when_it_is_off_or_the_fallback_model_was_chosen(monkeypatch):
     client, asked = _fallback_client(monkeypatch, {
-        "deepseek/deepseek-flash": "proxy_rejected", "claude/claude-sonnet-5": "proxy_rejected"})
+        "claude/claude-haiku-5-5": "proxy_rejected", "claude/claude-sonnet-5": "proxy_rejected"})
     assert client.post("/message", json={"message": "a", "provider": "claude"}).status_code == 502
     monkeypatch.setenv("SUBJECTIVE_REQUESTS_AI_FALLBACK_MODEL", "off")
     assert client.post("/message", json=SOLVE).status_code == 502
-    assert asked == ["claude/claude-sonnet-5", "deepseek/deepseek-flash"]
+    assert asked == ["claude/claude-sonnet-5", "claude/claude-haiku-5-5"]
+
+
+def test_text_calls_fall_back_from_haiku_and_from_deepseek(monkeypatch):
+    usage = {"input_tokens": 5, "output_tokens": 2, "reasoning_tokens": 0, "cached_tokens": 0}
+    client, asked = _fallback_client(monkeypatch, {
+        "claude/claude-haiku-5-5": "proxy_rejected", "deepseek/deepseek-flash": "rate_limited",
+        "claude/claude-sonnet-5": ("42", "claude-sonnet-5", usage)})
+    monkeypatch.delenv("SUBJECTIVE_REQUESTS_AI_MODEL", raising=False)
+    assert client.post("/message", json={"message": "default"}).json()["provider"] == "claude"
+    assert client.post("/message", json={"message": "named", "provider": "deepseek"}).json()["provider"] == "claude"
+    assert asked == ["claude/claude-haiku-5-5", "claude/claude-sonnet-5", "deepseek/deepseek-flash", "claude/claude-sonnet-5"]
 
 
 def test_both_attempts_fit_in_the_time_virtuaglass_waits():

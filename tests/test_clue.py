@@ -23,7 +23,7 @@ def client(monkeypatch):
 
 def test_provider_messages(client, monkeypatch):
     assert sha256(clue_v2_1.SYSTEM.encode()).hexdigest() == (
-        "6c5ee3d97ac3b8da8f6109e07c60f8c87bf46ee45c4daa2fe218a2fe022ffc60"
+        "3d38d24aa6c9f2da48891722985317d34aa5f690f0e0a385be5bd2f889283980"
     )
     calls = []
 
